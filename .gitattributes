@@ -1,0 +1,9 @@
+# Force LF line endings for Linux build/serve containers (kit check rejects CRLF scripts)
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf

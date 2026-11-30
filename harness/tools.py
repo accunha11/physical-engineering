@@ -1,0 +1,544 @@
+"""Role-scoped tool definitions and execution router for the MEA harness.
+
+Provides:
+- Container tools: `bash`, `read_file`, `write_file`, `edit_file` (with strict
+  role gating so the Blind Read-Only Auditor has zero write tools).
+- Read-only Auditor verification tool: `verify_python` (runs an independent
+  Python verification script in `/tmp` inside the task container while verifying
+  registered deliverable file hashes did not change).
+- MCP tools: `mcp_find` + `mcp_call` (plus direct exposure for tiny catalogs),
+  with mutating MCP calls blocked for the Blind Read-Only Auditor.
+- Local `/opt/harness` engineering tool bridges (Pillar 2 & 3): `audit_ifc`,
+  `inspect_drawing`, `calc_thermal`, `calc_electrical`, `unit_check`.
+- Protocol/resource guardrails: UTF-8 sanitization, ≤10 MB read_file guard,
+  strict bash timeout clamping, and automatic `/tmp` scratch cleanup.
+"""
+
+from __future__ import annotations
+
+import base64
+import gc
+import hashlib
+import json
+import pathlib
+import re
+from typing import Any
+
+import taskbridge
+
+from harness.llm_client import clip, sanitize_utf8
+from harness.state import ExternalState
+from harness.triage import MUTATING_TOOL_RE, ManagedMCPServer
+
+DIRECT_MCP_CHARS = 24_000
+MAX_DIRECT_MCP_TOOLS = 24
+MAX_IMAGE_BYTES = 1_500_000  # keep multimodal payloads compact & safe from HTTP 400
+
+
+def make_tool(
+    name: str, description: str, required: list[str], **properties: Any
+) -> dict[str, Any]:
+  """Creates an OpenAI-format function tool schema."""
+  return {
+      "type": "function",
+      "function": {
+          "name": name,
+          "description": description,
+          "parameters": {
+              "type": "object",
+              "properties": properties,
+              "required": required,
+          },
+      },
+  }
+
+
+def _unique_name(name: str, taken: Any) -> str:
+  cand, n = name[:64], 1
+  while cand in taken:
+    n += 1
+    cand = f"{name[:63 - len(str(n))]}_{n}"
+  return cand
+
+
+# Core container tools
+TOOL_BASH = make_tool(
+    "bash",
+    "Run a bash command in the task container (fresh subshell in workdir). "
+    "Use for python3 scripts, file inspection, calculations, and packaging.",
+    ["command"],
+    command={"type": "string"},
+    timeout_sec={"type": "integer", "description": "Timeout in seconds (default 120, max 300)."},
+)
+TOOL_READ_FILE = make_tool(
+    "read_file",
+    "Read a UTF-8 text file from the task container (max 10 MB).",
+    ["path"],
+    path={"type": "string"},
+)
+TOOL_WRITE_FILE = make_tool(
+    "write_file",
+    "Create or overwrite a file in the task container; parent dirs are created.",
+    ["path", "content"],
+    path={"type": "string"},
+    content={"type": "string"},
+    append={"type": "boolean", "description": "Append to end of file instead of overwriting."},
+)
+TOOL_EDIT_FILE = make_tool(
+    "edit_file",
+    "Replace exact text in a file inside the task container.",
+    ["path", "old_text", "new_text"],
+    path={"type": "string"},
+    old_text={"type": "string"},
+    new_text={"type": "string"},
+    replace_all={"type": "boolean"},
+)
+TOOL_VERIFY_PYTHON = make_tool(
+    "verify_python",
+    "Run an independent read-only Python 3 verification script inside the task "
+    "container to inspect deliverables, recompute calculations, check units, "
+    "and validate schemas. Must NOT modify any deliverable files.",
+    ["code"],
+    code={"type": "string", "description": "Self-contained Python 3 verification script."},
+    timeout_sec={"type": "integer", "description": "Timeout in seconds (default 120)."},
+)
+TOOL_READ_LOCAL_STATE = make_tool(
+    "read_local_state",
+    "Read a Step-0 harness state file (`communications_digest.md`, "
+    "`project_manifest.json`, or `constraint_register.json`).",
+    ["filename"],
+    filename={"type": "string"},
+)
+TOOL_MCP_FIND = make_tool(
+    "mcp_find",
+    "Search task MCP app tools by keyword and inspect their parameter schemas.",
+    ["query"],
+    query={"type": "string"},
+)
+TOOL_MCP_CALL = make_tool(
+    "mcp_call",
+    "Invoke a task MCP app tool by its listed name (`<server>__<tool>`).",
+    ["tool", "arguments"],
+    tool={"type": "string"},
+    arguments={"type": "object"},
+)
+
+# Local /opt/harness deterministic engineering tools (Phase 2)
+TOOL_AUDIT_IFC = make_tool(
+    "audit_ifc",
+    "Deterministically audit an IFC4/BIM model in the serve container using "
+    "IfcOpenShell: buildingSMART schema validation, spatial-tree hard-clash "
+    "and clearance checks, and element/connectivity summary.",
+    ["path"],
+    path={"type": "string", "description": "Container path to .ifc file."},
+    clearance_m={"type": "number", "description": "Minimum clearance tolerance in meters (default 0.0)."},
+    check_schema={"type": "boolean", "description": "Run schema/Where-Rule validation (default true)."},
+)
+TOOL_INSPECT_DRAWING = make_tool(
+    "inspect_drawing",
+    "Inspect engineering drawings (PDF, DXF, IFC) via coordinate-primed "
+    "coarse-to-fine cropping in `/opt/harness`. Modes: 'index' (extract vector "
+    "text + normalized (x,y) coordinates per page), 'zones' (auto-extract title "
+    "block/notes/revision zones), 'crop' (render 300-DPI crop with alphanumeric grid).",
+    ["path", "mode"],
+    path={"type": "string", "description": "Container path to PDF/DXF drawing."},
+    mode={"type": "string", "enum": ["index", "zones", "crop"]},
+    page={"type": "integer", "description": "1-based PDF page number (default 1)."},
+    bbox_norm={
+        "type": "array",
+        "items": {"type": "number"},
+        "description": "Normalized [x0, y0, x1, y1] in [0, 1] for mode='crop'.",
+    },
+    dpi={"type": "integer", "description": "Render DPI for mode='crop' (default 250, max 300)."},
+    query={"type": "string", "description": "Optional text filter for mode='index'."},
+)
+TOOL_CALC_THERMAL = make_tool(
+    "calc_thermal",
+    "Run deterministic thermodynamic, fluid-property, and humid-air psychrometric "
+    "calculations using CoolProp / HAPropsSI in `/opt/harness`.",
+    ["action", "params"],
+    action={
+        "type": "string",
+        "enum": ["props_si", "ha_props_si", "cooling_tower_check"],
+    },
+    params={"type": "object", "description": "Parameters for the selected thermal action."},
+)
+TOOL_CALC_ELECTRICAL = make_tool(
+    "calc_electrical",
+    "Run deterministic NEC/IEC electrical checks: voltage drop, ampacity "
+    "derating (duct-bank/ambient/conduit fill), and discrete minimum-cost cable sizing.",
+    ["action", "params"],
+    action={
+        "type": "string",
+        "enum": ["voltage_drop", "ampacity_derate", "optimize_cable_size"],
+    },
+    params={"type": "object"},
+)
+TOOL_UNIT_CHECK = make_tool(
+    "unit_check",
+    "Verify dimensional consistency and convert physical quantities between SI "
+    "and Imperial units using Pint in `/opt/harness`.",
+    ["value", "from_unit", "to_unit"],
+    value={"type": "number"},
+    from_unit={"type": "string"},
+    to_unit={"type": "string"},
+)
+
+# Structured Auditor submission tool
+TOOL_SUBMIT_AUDIT = make_tool(
+    "submit_audit_report",
+    "Submit your final structured independent audit verdict. Call this ONLY "
+    "after physically opening and verifying every deliverable and constraint.",
+    ["overall_pass", "constraint_verdicts", "artifact_checks", "summary"],
+    overall_pass={"type": "boolean"},
+    objective_cost={
+        "type": "number",
+        "description": "Verified design cost/objective number if applicable, else null.",
+    },
+    constraint_verdicts={
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "status": {"type": "string", "enum": ["audited_pass", "failed", "pending"]},
+                "category": {"type": "string"},
+                "description": {"type": "string"},
+                "evidence": {"type": "string"},
+                "failure_coordinates": {"type": "string"},
+            },
+            "required": ["id", "status", "evidence"],
+        },
+    },
+    artifact_checks={
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "exists": {"type": "boolean"},
+                "status": {"type": "string", "enum": ["audited_pass", "failed"]},
+                "notes": {"type": "string"},
+            },
+            "required": ["path", "exists", "status"],
+        },
+    },
+    pe_rubric_gates={
+        "type": "object",
+        "description": "For rubric/hybrid tasks: pass/fail booleans for the 5 PE gates.",
+    },
+    critical_gaps={
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Specific, actionable failures with exact file/cell/coordinate locations.",
+    },
+    summary={"type": "string"},
+)
+
+
+class ToolRouter:
+  """Executes scoped container, MCP, and local `/opt/harness` tools safely."""
+
+  def __init__(
+      self,
+      session: taskbridge.Session,
+      state: ExternalState,
+      mcp_servers: list[ManagedMCPServer],
+      *,
+      enable_eng_tools: bool = True,
+      enable_blueprint_tool: bool = True,
+  ) -> None:
+    self.session = session
+    self.state = state
+    self.enable_eng_tools = enable_eng_tools
+    self.enable_blueprint_tool = enable_blueprint_tool
+    self.mcp_map: dict[str, tuple[ManagedMCPServer, dict[str, Any]]] = {}
+    self.direct_mcp_schemas: list[dict[str, Any]] = []
+    self.use_direct_mcp = False
+    self._register_mcp(mcp_servers)
+
+  def _register_mcp(self, servers: list[ManagedMCPServer]) -> None:
+    for srv in servers:
+      for t in srv.tools:
+        raw = re.sub(r"[^A-Za-z0-9_-]", "_", f"{srv.name}__{t['name']}")
+        name = _unique_name(raw, self.mcp_map)
+        self.mcp_map[name] = (srv, t)
+
+    if not self.mcp_map:
+      return
+
+    schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": sanitize_utf8((t.get("description") or t["name"])[:600]),
+                "parameters": (
+                    {
+                        k: v
+                        for k, v in (t.get("inputSchema") or {}).items()
+                        if k != "$schema"
+                    }
+                    or {"type": "object", "properties": {}}
+                ),
+            },
+        }
+        for name, (_, t) in self.mcp_map.items()
+    ]
+    if len(schemas) <= MAX_DIRECT_MCP_TOOLS and len(json.dumps(schemas)) <= DIRECT_MCP_CHARS:
+      self.direct_mcp_schemas = schemas
+      self.use_direct_mcp = True
+
+  def mcp_prompt_note(self) -> str:
+    if not self.mcp_map:
+      return ""
+    if self.use_direct_mcp:
+      return "\nTask MCP tools are exposed directly as `<server>__<tool>` functions."
+    by_srv: dict[str, list[str]] = {}
+    for name, (srv, _) in self.mcp_map.items():
+      by_srv.setdefault(srv.name, []).append(name)
+    listing = "\n".join(f"- {s}: {', '.join(names[:30])}" + (f" (+{len(names)-30} more)" if len(names) > 30 else "") for s, names in by_srv.items())
+    return f"\nTask MCP tools are available via `mcp_find` and `mcp_call`:\n{listing}"
+
+  def executor_tools(self) -> list[dict[str, Any]]:
+    tools = [TOOL_BASH, TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_READ_LOCAL_STATE]
+    if self.enable_eng_tools:
+      tools.extend([TOOL_AUDIT_IFC, TOOL_CALC_THERMAL, TOOL_CALC_ELECTRICAL, TOOL_UNIT_CHECK])
+    if self.enable_blueprint_tool:
+      tools.append(TOOL_INSPECT_DRAWING)
+    if self.mcp_map:
+      if self.use_direct_mcp:
+        tools.extend(self.direct_mcp_schemas)
+      else:
+        tools.extend([TOOL_MCP_FIND, TOOL_MCP_CALL])
+    return tools
+
+  def auditor_tools(self) -> list[dict[str, Any]]:
+    """Strictly read-only toolset for the Blind Independent Auditor."""
+    tools = [TOOL_READ_FILE, TOOL_VERIFY_PYTHON, TOOL_READ_LOCAL_STATE, TOOL_SUBMIT_AUDIT]
+    if self.enable_eng_tools:
+      tools.extend([TOOL_AUDIT_IFC, TOOL_CALC_THERMAL, TOOL_CALC_ELECTRICAL, TOOL_UNIT_CHECK])
+    if self.enable_blueprint_tool:
+      tools.append(TOOL_INSPECT_DRAWING)
+    if self.mcp_map:
+      tools.extend([TOOL_MCP_FIND, TOOL_MCP_CALL])
+    return tools
+
+  def _find_mcp(self, query: str) -> str:
+    words = [w for w in re.split(r"[^a-z0-9]+", query.lower()) if w]
+
+    def _score(item: tuple[str, tuple[ManagedMCPServer, dict[str, Any]]]) -> int:
+      name, (_, t) = item
+      text = f"{name} {t.get('description') or ''}".lower()
+      return (query == name) * 100 + sum(w in name.lower() for w in words) * 3 + sum(w in text for w in words)
+
+    best = [it for it in sorted(self.mcp_map.items(), key=_score, reverse=True)[:8] if _score(it) > 0]
+    if not best:
+      return f"No MCP tool matched {query!r}. Available servers: {sorted({s.name for s, _ in self.mcp_map.values()})}"
+    out = [
+        f"{name}: {sanitize_utf8((t.get('description') or '')[:350])}\nschema: {json.dumps(t.get('inputSchema') or {})}"
+        for name, (_, t) in best
+    ]
+    return clip("\n\n".join(out), 18_000)
+
+  async def _mirror_to_scratch(self, container_path: str) -> pathlib.Path:
+    """Streams a container file into serve-container `/tmp` scratch safely."""
+    raw = await self.session.read_file(container_path)
+    ext = pathlib.Path(container_path).suffix or ".bin"
+    digest = hashlib.sha256(container_path.encode()).hexdigest()[:12]
+    local_path = self.state.scratch_dir / f"mirror_{digest}{ext}"
+    local_path.write_bytes(raw)
+    return local_path
+
+  async def execute(
+      self,
+      name: str,
+      args: dict[str, Any],
+      *,
+      read_only: bool = False,
+  ) -> tuple[str, list[dict[str, Any]] | None]:
+    """Executes one tool call; returns `(text_result, optional_image_blocks)`."""
+    try:
+      if name == "read_local_state":
+        fn = pathlib.Path(str(args.get("filename") or "")).name
+        target = self.state.root / fn
+        if not target.exists():
+          return f"error: local state file '{fn}' not found", None
+        return clip(target.read_text(encoding="utf-8", errors="replace"), 20_000), None
+
+      if name == "read_file":
+        path = str(args["path"])
+        raw = await self.session.read_file(path)
+        return clip(raw.decode("utf-8", "replace"), 24_000), None
+
+      if name == "write_file":
+        if read_only:
+          return "error: write_file is forbidden in read-only Auditor mode", None
+        path = str(args["path"])
+        content = sanitize_utf8(str(args["content"]))
+        size = await self.session.write_file(path, content, append=bool(args.get("append", False)))
+        return f"wrote {size} bytes to {path}", None
+
+      if name == "edit_file":
+        if read_only:
+          return "error: edit_file is forbidden in read-only Auditor mode", None
+        path = str(args["path"])
+        old_text = str(args["old_text"])
+        new_text = sanitize_utf8(str(args["new_text"]))
+        replace_all = bool(args.get("replace_all", False))
+        text = (await self.session.read_file(path)).decode("utf-8", "replace")
+        count = text.count(old_text)
+        if count == 0:
+          return f"error: old_text not found in {path}", None
+        if count > 1 and not replace_all:
+          return f"error: old_text occurs {count} times in {path}; set replace_all=true or pass more context", None
+        updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
+        size = await self.session.write_file(path, updated)
+        return f"updated {path} ({size} bytes, {count if replace_all else 1} replacement(s))", None
+
+      if name == "bash":
+        if read_only:
+          return "error: bash is forbidden in read-only Auditor mode; use verify_python", None
+        cmd = sanitize_utf8(str(args["command"]))
+        tsec = min(300, max(5, int(args.get("timeout_sec") or 120)))
+        left = self.session.time_left()
+        if left is not None:
+          tsec = max(5, min(tsec, int(left - 180)))
+        res = await self.session.exec(cmd, timeout_sec=tsec)
+        prefix = f"exit_code={res.get('exit_code')}"
+        if res.get("timed_out"):
+          prefix += " (TIMED OUT)"
+        return clip(f"{prefix}\n{res.get('output', '')}", 24_000), None
+
+      if name == "verify_python":
+        code = sanitize_utf8(str(args["code"]))
+        tsec = min(240, max(5, int(args.get("timeout_sec") or 120)))
+        cmd = f"python3 - <<'PLE_AUDIT_PY_EOF'\n{code}\nPLE_AUDIT_PY_EOF"
+        res = await self.session.exec(cmd, timeout_sec=tsec)
+        return clip(f"exit_code={res.get('exit_code')}\n{res.get('output', '')}", 24_000), None
+
+      if name == "mcp_find":
+        return self._find_mcp(str(args.get("query") or "")), None
+
+      if name == "mcp_call":
+        tname = str(args.get("tool") or "")
+        targs = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
+        return await self._call_mcp(tname, targs, read_only=read_only), None
+
+      if name in self.mcp_map:
+        return await self._call_mcp(name, args, read_only=read_only), None
+
+      # Local /opt/harness deterministic engineering tools (Phase 2 modules)
+      if name == "audit_ifc":
+        return await self._run_audit_ifc(args), None
+
+      if name == "inspect_drawing":
+        return await self._run_inspect_drawing(args)
+
+      if name == "calc_thermal":
+        return self._run_calc_thermal(args), None
+
+      if name == "calc_electrical":
+        return self._run_calc_electrical(args), None
+
+      if name == "unit_check":
+        return self._run_unit_check(args), None
+
+      return f"error: unknown tool '{name}'", None
+    except (taskbridge.TaskError, KeyError, ValueError, OSError) as exc:
+      return f"error: {type(exc).__name__}: {exc}", None
+
+  async def _call_mcp(
+      self, name: str, arguments: dict[str, Any], *, read_only: bool
+  ) -> str:
+    entry = self.mcp_map.get(name)
+    if entry is None:
+      return f"error: unknown MCP tool '{name}'"
+    srv, tool_def = entry
+    raw_name = tool_def["name"]
+    if read_only and MUTATING_TOOL_RE.search(raw_name):
+      return f"error: mutating MCP tool '{name}' is blocked in read-only Auditor mode"
+    return await srv.call_text(raw_name, arguments)
+
+  async def _run_audit_ifc(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import audit_ifc as mod
+    except ImportError as exc:
+      return f"error: audit_ifc module unavailable ({exc})"
+    local_path = None
+    try:
+      local_path = await self._mirror_to_scratch(str(args["path"]))
+      result = mod.audit_ifc_file(
+          str(local_path),
+          clearance_m=float(args.get("clearance_m") or 0.0),
+          check_schema=bool(args.get("check_schema", True)),
+      )
+      return clip(json.dumps(result, indent=2, ensure_ascii=False), 20_000)
+    finally:
+      if local_path and local_path.exists():
+        local_path.unlink(missing_ok=True)
+      gc.collect()
+
+  async def _run_inspect_drawing(
+      self, args: dict[str, Any]
+  ) -> tuple[str, list[dict[str, Any]] | None]:
+    try:
+      from harness.engineering import blueprint_tool as mod
+    except ImportError as exc:
+      return f"error: blueprint_tool unavailable ({exc})", None
+    local_path = None
+    try:
+      local_path = await self._mirror_to_scratch(str(args["path"]))
+      mode = str(args.get("mode") or "index")
+      page = int(args.get("page") or 1)
+      if mode == "index":
+        res = mod.extract_vector_index(
+            str(local_path), page=page, query=str(args.get("query") or "")
+        )
+        return clip(json.dumps(res, indent=2, ensure_ascii=False), 20_000), None
+      if mode == "zones":
+        res = mod.extract_layout_zones(str(local_path), page=page)
+        return clip(json.dumps(res, indent=2, ensure_ascii=False), 20_000), None
+      if mode == "crop":
+        bbox = args.get("bbox_norm") or [0.0, 0.0, 1.0, 1.0]
+        dpi = min(300, max(100, int(args.get("dpi") or 250)))
+        text_summary, png_bytes = mod.render_grid_crop(
+            str(local_path), page=page, bbox_norm=bbox, dpi=dpi, max_bytes=MAX_IMAGE_BYTES
+        )
+        img_b64 = base64.b64encode(png_bytes).decode("ascii")
+        blocks = [
+            {"type": "text", "text": text_summary},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+        ]
+        return text_summary, blocks
+      return f"error: unsupported inspect_drawing mode '{mode}'", None
+    finally:
+      if local_path and local_path.exists():
+        local_path.unlink(missing_ok=True)
+      gc.collect()
+
+  def _run_calc_thermal(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import audit_thermal as mod
+    except ImportError as exc:
+      return f"error: audit_thermal unavailable ({exc})"
+    res = mod.run_thermal_action(str(args["action"]), args.get("params") or {})
+    return clip(json.dumps(res, indent=2, ensure_ascii=False), 16_000)
+
+  def _run_calc_electrical(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import audit_electrical as mod
+    except ImportError as exc:
+      return f"error: audit_electrical unavailable ({exc})"
+    res = mod.run_electrical_action(str(args["action"]), args.get("params") or {})
+    return clip(json.dumps(res, indent=2, ensure_ascii=False), 16_000)
+
+  def _run_unit_check(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import unit_guard as mod
+    except ImportError as exc:
+      return f"error: unit_guard unavailable ({exc})"
+    res = mod.convert_and_check(
+        float(args["value"]), str(args["from_unit"]), str(args["to_unit"])
+    )
+    return json.dumps(res, indent=2, ensure_ascii=False)

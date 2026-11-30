@@ -1,0 +1,19 @@
+# Local PLE reference kit & evaluation runs (never submit)
+.ple-kit/
+runs/
+local.env
+*.env
+.env
+
+# Reference strategy doc (keep out of submission bundle)
+Winning PLE Agent Harness Strategy.pdf
+
+# Python / editor artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db

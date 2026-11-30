@@ -1,0 +1,21 @@
+name: ple-mea-harness
+# Local dev mode (Ollama on RTX 4080, $0 API cost).
+# For final Stage 2 submission & dev artifacts export, switch to:
+#   model_api: google-cloud/gemini-4-neon
+# and remove model_base_url, raising MAX_OUTPUT_TOKENS to "32000" and COMPACT_AT_TOKENS to "500000".
+model_api: openai-compatible/qwen3:8b
+model_base_url: https://llm.example.org/v1
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  MAX_OUTPUT_TOKENS: "8192"
+  COMPACT_AT_TOKENS: "24000"
+  ENABLE_MCP_HARVEST: "1"
+  ENABLE_ENG_TOOLS: "0"
+  ENABLE_BLUEPRINT_TOOL: "0"
+  ENABLE_COST_OPT: "1"
+  ENABLE_PE_AUDIT: "1"
+  ENABLE_BEST_OF_N: "1"
+  MAX_MEA_ROUNDS: "5"
