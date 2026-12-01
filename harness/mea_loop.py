@@ -129,24 +129,26 @@ Rules:
    - `optimization_objective`: minimizing installed cost, life-cycle cost, weight, etc.
 2. List EVERY exact deliverable file path required by the task.
 3. Keep Subtask Contracts focused, concrete, and verifiable. Never accept placeholder data, stub files, or "next steps" — every deliverable must contain complete, code-computed engineering results.
-4. Always use `register_plan` (on setup) or `dispatch_subtask` (on subsequent rounds) to emit structured contracts."""
+4. For `first_subtask`, prefer `subtask_type: "design"` so Round 1 extracts governing specs into `/tmp/ple_work_notes.md`, computes real engineering numbers via Python, writes ALL required deliverables (including any required `.zip` archive), and self-verifies them on disk before finishing.
+5. Always use `register_plan` (on setup) or `dispatch_subtask` (on subsequent rounds) to emit structured contracts."""
 
 EXECUTOR_SYSTEM = """You are a licensed-PE-grade physical-engineering Executor working in an isolated Linux container (no internet).
 Your tools act inside the task container (`workdir`: {workdir}).{mcp_note}
 
 Engineering Execution Discipline:
-1. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
-2. Read exact source numbers, revisions, and late-breaking MCP emails/addenda before computing. When drawings/PDFs have dense callouts or schedules, use `inspect_drawing` (index -> zones -> 300-DPI crop) rather than guessing.
-3. Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
-4. Produce real binary/office files (`.xlsx`, `.docx`, `.pdf`, `.dxf`, `.ifc`, `.zip`) via Python libraries (`openpyxl`, `python-docx`, `reportlab`, `ezdxf`, `ifcopenshell`, `zipfile`). After writing a `.zip` or office file, re-open and inspect every member to confirm it parses cleanly and contains real data.
-5. For MCP workplace tasks (mail, chat, calendar, tracker), execute EVERY required closeout/reply/work-package action via `mcp_call` in addition to writing files.
-6. Only stop without calling a tool once EVERY item in your Subtask Contract is completely written and self-checked on disk."""
+1. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
+2. Use `read_document` (backed by `/opt/harness` PyMuPDF/openpyxl/python-docx/ezdxf/zipfile) to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly — never run raw `cat` on binary files or fail on missing container libraries. Use `inspect_drawing` (index -> zones -> 300-DPI crop) for dense engineering drawings.
+3. Persist extracted governing specs, dimensions, code limits, conflict resolutions, and template column schemas into `/tmp/ple_work_notes.md` (outside `output/`!) so repair/optimization rounds can read verified notes immediately without re-parsing every PDF.
+4. Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
+5. Produce real binary/office files (`.xlsx`, `.docx`, `.pdf`, `.dxf`, `.ifc`, `.zip`) via Python libraries. Whenever the task expects a `.zip` deliverable (e.g., `output/submission.zip`), build the `.zip` archive and inspect it with `read_document` to verify EVERY required member is present and non-empty.
+6. For MCP workplace tasks (mail, chat, calendar, tracker), execute EVERY required closeout/reply/work-package action via `mcp_call` in addition to writing files.
+7. Only stop without calling a tool once EVERY deliverable file (and `.zip` archive if required) exists on disk, is non-empty, and has been verified."""
 
 AUDITOR_SYSTEM = """You are a Blind, Read-Only Independent Physical-Engineering Auditor (licensed PE reviewer).
 You have ZERO write permissions and ZERO visibility into the Executor's internal reasoning. Trust NOTHING except physical files on disk and independent recomputation.
 
 Your Mandatory Audit Protocol:
-1. Physically inspect EVERY required deliverable path (and every file inside any `.zip` archive) using `read_file` and `verify_python`.
+1. Review the deterministic Disk Probe first, then physically inspect EVERY required deliverable path (and every member inside any `.zip` archive) using `read_document`, `read_file`, and `verify_python`. Do NOT call `read_file` on large binary input files — use `read_document` with specific `pages`, `sheet`, or `zip_member` arguments.
 2. Check for disqualifying defects immediately:
    - Missing deliverable files, missing archive members, wrong filenames/paths, or unreadable/corrupt `.xlsx`/`.docx`/`.pdf`/`.ifc`/`.dxf`/`.zip`.
    - Placeholder text (`placeholder`, `TODO`, `TBD`, `N/A` where data is required, empty/header-only spreadsheets, zeroed-out schedules).
@@ -154,7 +156,7 @@ Your Mandatory Audit Protocol:
 4. For IFC/BIM models: run `audit_ifc` and fail ANY hard clash, clearance violation, schema error, or unserved row/port.
 5. For cost-minimization / sizing tasks: extract and report the exact verified numeric `objective_cost` so the Manager can compare candidates.
 {pe_rubric_section}
-6. You MUST conclude by calling `submit_audit_report` with exact, evidence-backed verdicts for every constraint ID and every deliverable path, plus exact `failure_coordinates` (file, sheet, cell, element ID, or clause) for any failure."""
+6. You MUST conclude by calling `submit_audit_report` with exact, evidence-backed verdicts for every constraint ID and every registered deliverable path (do NOT add input `project/` files to `artifact_checks`), plus exact `failure_coordinates` for any failure."""
 
 PE_RUBRIC_GATES_TEXT = """
 5-Gate Licensed-Engineer Rubric Audit (MANDATORY for narrative/review/hybrid deliverables):
@@ -203,6 +205,93 @@ def _is_trivial_task(session: taskbridge.Session, triage: TriageResult) -> bool:
   """Detects tiny smoke/MCP connectivity tasks without hardcoding any task IDs."""
   n_files = int(triage.manifest_json.get("total_files") or 0)
   return len(session.instruction) < 450 and n_files <= 3
+
+
+async def _probe_deliverables_on_disk(
+    session: taskbridge.Session, state: ExternalState
+) -> str:
+  """Zero-token deterministic disk check of every registered deliverable path."""
+  paths = list(state.artifacts.keys())
+  probe_code = f"""
+import json, os, pathlib, re, zipfile
+paths = {json.dumps(paths)}
+out = []
+ph_re = re.compile(r"\\b(?:placeholder|TODO|TBD|insert here|dummy)\\b", re.I)
+for p in paths:
+    pp = pathlib.Path(p)
+    item = {{"path": p, "exists": pp.exists() and pp.is_file(), "size": 0}}
+    if item["exists"]:
+        item["size"] = pp.stat().st_size
+        ext = pp.suffix.lower()
+        if ext == ".zip":
+            try:
+                with zipfile.ZipFile(pp) as zf:
+                    item["zip_members"] = [{{"name": i.filename, "size": i.file_size}} for i in zf.infolist() if not i.is_dir()]
+            except Exception as e:
+                item["zip_error"] = str(e)
+        elif ext in (".md", ".txt", ".csv", ".json", ".py", ".yaml", ".yml"):
+            txt = pp.read_text(encoding="utf-8", errors="replace")[:40000]
+            hits = ph_re.findall(txt)
+            if hits:
+                item["placeholder_hits"] = len(hits)
+    out.append(item)
+work_notes = pathlib.Path("/tmp/ple_work_notes.md")
+print(json.dumps({{"deliverables": out, "work_notes_exists": work_notes.exists(), "work_notes_bytes": work_notes.stat().st_size if work_notes.exists() else 0}}))
+""".strip()
+  try:
+    res = await session.exec(f"python3 - <<'PLE_PROBE_EOF'\n{probe_code}\nPLE_PROBE_EOF", timeout_sec=30)
+    raw = sanitize_utf8(res.get("output") or "").strip()
+    start = raw.find("{")
+    data = json.loads(raw[start:]) if start >= 0 else {}
+  except Exception as exc:
+    return f"Disk probe error: {exc}"
+
+  lines = ["### Deterministic Deliverable Disk Probe (Ground Truth)"]
+  for item in data.get("deliverables") or []:
+    p = item["path"]
+    exists = bool(item.get("exists"))
+    size = int(item.get("size") or 0)
+    if p in state.artifacts:
+      state.artifacts[p].exists = exists
+      state.artifacts[p].size_bytes = size
+    status_str = f"EXISTS ({size:,} bytes)" if exists else "MISSING"
+    extra = ""
+    if "zip_members" in item:
+      members = ", ".join(f"{m['name']} ({m['size']:,}B)" for m in item["zip_members"][:15])
+      extra = f" | zip_members=[{members}]"
+    if "zip_error" in item:
+      extra += f" | ZIP_CORRUPT={item['zip_error']}"
+    if item.get("placeholder_hits"):
+      extra += f" | WARNING: {item['placeholder_hits']} placeholder/TODO hit(s)"
+    lines.append(f"- `{p}`: {status_str}{extra}")
+  if data.get("work_notes_exists"):
+    lines.append(f"- `/tmp/ple_work_notes.md`: EXISTS ({data.get('work_notes_bytes', 0):,} bytes) — read this first!")
+  state.save()
+  return "\n".join(lines)
+
+
+def _dedupe_and_cap_calls(
+    calls: list[dict[str, Any]], max_calls: int = 8
+) -> tuple[list[tuple[dict[str, Any], dict[str, Any] | str, str | None]], int]:
+  """Deduplicates identical tool calls in one turn and caps parallel calls at 8."""
+  seen: set[tuple[str, str]] = set()
+  plan: list[tuple[dict[str, Any], dict[str, Any] | str, str | None]] = []
+  skipped = 0
+  executed = 0
+  for call in calls:
+    args = parse_arguments(call)
+    sig = (call["name"], call["arguments"])
+    if sig in seen:
+      plan.append((call, args, "skipped: duplicate identical tool call in the same turn"))
+      skipped += 1
+    elif executed >= max_calls:
+      plan.append((call, args, f"skipped: max {max_calls} tool calls per turn exceeded; issue remaining calls on next turn"))
+      skipped += 1
+    else:
+      seen.add(sig)
+      executed += 1
+      plan.append((call, args, None))
+  return plan, skipped
 
 
 async def _run_manager_plan(
@@ -350,8 +439,10 @@ async def _run_fresh_executor(
     session: taskbridge.Session,
     llm: LLMClient,
     router: ToolRouter,
+    state: ExternalState,
     triage: TriageResult,
     subtask: dict[str, Any],
+    disk_probe: str,
     round_num: int,
     *,
     max_turns: int,
@@ -370,21 +461,38 @@ async def _run_fresh_executor(
   if triage.mcp_digest_text:
     prefix_user += f"\n## Step-0 MCP Communications Digest\n{triage.mcp_digest_text}\n"
 
+  # Deterministically inject ALL unmet constraints, missing deliverables, and Auditor failure coordinates
+  # so a terse Manager goal (e.g. "repair") NEVER loses context across fresh rounds!
+  unmet = state.unmet_hard_constraints()
+  last_gaps = state.audit_history[-1].get("critical_gaps", []) if state.audit_history else []
   contract_lines = [
       f"## Bounded Subtask Contract (Round {round_num} | Type: {subtask_type})",
       f"**Goal:** {subtask.get('goal', '')}",
+      "",
+      disk_probe,
   ]
-  if subtask.get("target_deliverables"):
-    contract_lines.append("**Target Deliverables:** " + ", ".join(str(x) for x in subtask["target_deliverables"]))
+  if state.artifacts:
+    contract_lines.append("\n**All Required Deliverables:** " + ", ".join(state.artifacts.keys()))
+  if unmet:
+    contract_lines.append("\n**Unmet Hard Constraints (MUST ALL PASS):**")
+    for c in unmet:
+      coord = f" [FAIL_AT: {c.failure_coordinates}]" if c.failure_coordinates else ""
+      ev = f" — last audit: {c.last_audit_evidence[:180]}" if c.last_audit_evidence else ""
+      contract_lines.append(f"- {c.id}: {c.description}{coord}{ev}")
   if subtask.get("acceptance_criteria"):
-    contract_lines.append("**Acceptance Criteria:**")
+    contract_lines.append("\n**Acceptance Criteria:**")
     for ac in subtask["acceptance_criteria"]:
       contract_lines.append(f"- {ac}")
-  if subtask.get("failure_focus"):
-    contract_lines.append(f"\n**Auditor Failure Coordinates / Gaps to Repair:**\n{subtask['failure_focus']}")
+  if subtask.get("failure_focus") or last_gaps:
+    contract_lines.append("\n**Auditor Failure Coordinates / Critical Gaps to Fix:**")
+    if subtask.get("failure_focus"):
+      contract_lines.append(str(subtask["failure_focus"]))
+    for g in last_gaps[:12]:
+      contract_lines.append(f"- {g}")
   contract_lines.append(
-      "\nExecute this contract completely with zero placeholders. Re-open and "
-      "verify every output file you create or modify before replying."
+      "\nExecute this contract completely with zero placeholders. If `/tmp/ple_work_notes.md` "
+      "exists, read it first; otherwise save extracted specs/tables there as you work. "
+      "Ensure EVERY required output file AND any required `.zip` archive exists and is verified via `read_document` before replying."
   )
 
   messages: list[dict[str, Any]] = [
@@ -445,8 +553,15 @@ async def _run_fresh_executor(
       break
 
     nudges = 0
-    for call in reply.calls.values():
-      args = parse_arguments(call)
+    call_plan, _ = _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
+    for call, args, skip_reason in call_plan:
+      if skip_reason:
+        messages.append({
+            "role": "tool",
+            "tool_call_id": call["id"],
+            "content": skip_reason,
+        })
+        continue
       await session.log(
           f"exec r{round_num} t{turn+1}: {call['name']} {call['arguments'][:160]}"
       )
@@ -484,6 +599,7 @@ async def _run_blind_auditor(
     router: ToolRouter,
     state: ExternalState,
     triage: TriageResult,
+    disk_probe: str,
     round_num: int,
     *,
     enable_pe_audit: bool,
@@ -503,9 +619,11 @@ async def _run_blind_auditor(
   if triage.mcp_digest_text:
     audit_prompt += f"\n## Step-0 MCP Communications Digest\n{triage.mcp_digest_text}\n"
   audit_prompt += (
-      f"\n## Constraints & Registered Deliverables to Audit (Round {round_num})\n"
+      f"\n{disk_probe}\n\n"
+      f"## Constraints & Registered Deliverables to Audit (Round {round_num})\n"
       f"{state.compact_summary()}\n\n"
-      "Inspect ONLY the actual files in the task container (and read-only MCP state). "
+      "Inspect ONLY the actual deliverables on disk (and read-only MCP state). "
+      "Use `read_document` (NOT raw `read_file`) on PDF/DOCX/XLSX/DXF/ZIP files. "
       "Run independent verification scripts (`verify_python`) and deterministic tools "
       "(`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`) "
       "as applicable. Then call `submit_audit_report`."
@@ -555,8 +673,15 @@ async def _run_blind_auditor(
         continue
       break
 
-    for call in reply.calls.values():
-      args = parse_arguments(call)
+    call_plan, _ = _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
+    for call, args, skip_reason in call_plan:
+      if skip_reason:
+        messages.append({
+            "role": "tool",
+            "tool_call_id": call["id"],
+            "content": skip_reason,
+        })
+        continue
       await session.log(
           f"audit r{round_num} t{turn+1}: {call['name']} {call['arguments'][:160]}"
       )
@@ -711,13 +836,16 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
       })
       state.save()
 
-      # 2a. Fresh-Context Bounded Executor
+      # 2a. Fresh-Context Bounded Executor (fed deterministic ground-truth disk probe)
+      pre_probe = await _probe_deliverables_on_disk(session, state)
       exec_summary = await _run_fresh_executor(
           session,
           llm,
           router,
+          state,
           triage,
           subtask,
+          pre_probe,
           round_num,
           max_turns=max_subtask_turns,
           reserve_sec=finalize_sec,
@@ -734,15 +862,17 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
         await session.log(f"mea: watchdog finalize threshold ({left:.0f}s left)")
         break
 
-      # 2b. Blind Read-Only Independent Auditor
+      # 2b. Zero-Token Disk Probe + Blind Read-Only Independent Auditor
+      post_probe = await _probe_deliverables_on_disk(session, state)
       report = await _run_blind_auditor(
           session,
           llm,
           router,
           state,
           triage,
+          post_probe,
           round_num,
-          enable_pe_audit=enable_pe_audit,
+          enable_pe_audit=enable_pe_audit and not trivial,
           max_turns=max_audit_turns,
           reserve_sec=hard_done_sec,
       )

@@ -20,6 +20,7 @@ import base64
 import gc
 import hashlib
 import json
+import os
 import pathlib
 import re
 from typing import Any
@@ -72,9 +73,22 @@ TOOL_BASH = make_tool(
 )
 TOOL_READ_FILE = make_tool(
     "read_file",
-    "Read a UTF-8 text file from the task container (max 10 MB).",
+    "Read a text file from the task container (max 10 MB). Binary documents "
+    "(.pdf, .docx, .xlsx, .zip, .dxf) are automatically parsed via /opt/harness.",
     ["path"],
     path={"type": "string"},
+)
+TOOL_READ_DOCUMENT = make_tool(
+    "read_document",
+    "Deterministically parse PDF, DOCX, XLSX, DXF, or ZIP files using "
+    "/opt/harness libraries (PyMuPDF, openpyxl, python-docx, ezdxf, zipfile). "
+    "Use `pages` (e.g. '1-5') for PDFs, `sheet` for XLSX, or `zip_member` to "
+    "inspect a specific file inside a .zip archive.",
+    ["path"],
+    path={"type": "string", "description": "Container path to document/archive."},
+    pages={"type": "string", "description": "Optional PDF page range e.g. '1-5,8'."},
+    sheet={"type": "string", "description": "Optional XLSX worksheet name."},
+    zip_member={"type": "string", "description": "Optional member path inside a .zip archive."},
 )
 TOOL_WRITE_FILE = make_tool(
     "write_file",
@@ -301,7 +315,14 @@ class ToolRouter:
     return f"\nTask MCP tools are available via `mcp_find` and `mcp_call`:\n{listing}"
 
   def executor_tools(self) -> list[dict[str, Any]]:
-    tools = [TOOL_BASH, TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_READ_LOCAL_STATE]
+    tools = [
+        TOOL_BASH,
+        TOOL_READ_FILE,
+        TOOL_READ_DOCUMENT,
+        TOOL_WRITE_FILE,
+        TOOL_EDIT_FILE,
+        TOOL_READ_LOCAL_STATE,
+    ]
     if self.enable_eng_tools:
       tools.extend([TOOL_AUDIT_IFC, TOOL_CALC_THERMAL, TOOL_CALC_ELECTRICAL, TOOL_UNIT_CHECK])
     if self.enable_blueprint_tool:
@@ -315,7 +336,13 @@ class ToolRouter:
 
   def auditor_tools(self) -> list[dict[str, Any]]:
     """Strictly read-only toolset for the Blind Independent Auditor."""
-    tools = [TOOL_READ_FILE, TOOL_VERIFY_PYTHON, TOOL_READ_LOCAL_STATE, TOOL_SUBMIT_AUDIT]
+    tools = [
+        TOOL_READ_FILE,
+        TOOL_READ_DOCUMENT,
+        TOOL_VERIFY_PYTHON,
+        TOOL_READ_LOCAL_STATE,
+        TOOL_SUBMIT_AUDIT,
+    ]
     if self.enable_eng_tools:
       tools.extend([TOOL_AUDIT_IFC, TOOL_CALC_THERMAL, TOOL_CALC_ELECTRICAL, TOOL_UNIT_CHECK])
     if self.enable_blueprint_tool:
@@ -369,7 +396,21 @@ class ToolRouter:
       if name == "read_file":
         path = str(args["path"])
         raw = await self.session.read_file(path)
+        ext = pathlib.Path(path).suffix.lower()
+        if ext in (".pdf", ".docx", ".xlsx", ".xlsm", ".zip", ".dxf", ".ifc", ".ply", ".las", ".png", ".jpg", ".jpeg", ".dwg", ".rvt", ".bin"):
+          return self._parse_doc_bytes(path, raw), None
         return clip(raw.decode("utf-8", "replace"), 24_000), None
+
+      if name == "read_document":
+        path = str(args["path"])
+        raw = await self.session.read_file(path)
+        return self._parse_doc_bytes(
+            path,
+            raw,
+            pages=str(args.get("pages") or ""),
+            sheet=str(args.get("sheet") or ""),
+            zip_member=str(args.get("zip_member") or ""),
+        ), None
 
       if name == "write_file":
         if read_only:
@@ -448,6 +489,24 @@ class ToolRouter:
     except (taskbridge.TaskError, KeyError, ValueError, OSError) as exc:
       return f"error: {type(exc).__name__}: {exc}", None
 
+  def _parse_doc_bytes(
+      self,
+      path: str,
+      raw: bytes,
+      *,
+      pages: str = "",
+      sheet: str = "",
+      zip_member: str = "",
+  ) -> str:
+    try:
+      from harness.engineering import doc_reader as mod
+      res = mod.read_document_bytes(
+          path, raw, pages=pages, sheet=sheet, zip_member=zip_member
+      )
+      return clip(json.dumps(res, indent=2, ensure_ascii=False), 24_000)
+    except ImportError as exc:
+      return f"error: doc_reader unavailable ({exc})"
+
   async def _call_mcp(
       self, name: str, arguments: dict[str, Any], *, read_only: bool
   ) -> str:
@@ -505,6 +564,8 @@ class ToolRouter:
         text_summary, png_bytes = mod.render_grid_crop(
             str(local_path), page=page, bbox_norm=bbox, dpi=dpi, max_bytes=MAX_IMAGE_BYTES
         )
+        if os.environ.get("MULTIMODAL_IMAGES", "1").strip().lower() in ("0", "false", "no"):
+          return text_summary, None
         img_b64 = base64.b64encode(png_bytes).decode("ascii")
         blocks = [
             {"type": "text", "text": text_summary},

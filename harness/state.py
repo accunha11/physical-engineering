@@ -205,6 +205,14 @@ class ExternalState:
       path = str(a.get("path") or "").strip()
       if not path:
         continue
+      # Never pollute registered deliverable ledger with input project/ files or
+      # internal OOXML fragments (e.g. word/document.xml, docProps/...).
+      if path not in self.artifacts:
+        if not path.startswith("/") or any(
+            seg in path.lower()
+            for seg in ("/project/", "/library/", "docprops/", "word/", "xl/")
+        ):
+          continue
       rec = self.artifacts.setdefault(path, ArtifactRecord(path=path))
       rec.exists = bool(a.get("exists", rec.exists))
       rec.audit_status = str(a.get("status") or "failed").strip().lower()

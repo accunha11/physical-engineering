@@ -364,6 +364,10 @@ class LLMClient:
     )
     self.token_limit_param = "max_completion_tokens"
     self.supports_effort = True
+    try:
+      self.hard_max_usd = float(os.environ.get("HARD_MAX_TASK_USD", "0") or "0")
+    except ValueError:
+      self.hard_max_usd = 0.0
     self.usage = UsageTracker(self.model)
     self.client = openai.AsyncOpenAI(
         base_url=os.environ.get("MODEL_BASE_URL"),
@@ -496,6 +500,12 @@ class LLMClient:
     out_limit = min(max_output or self.output_ceiling, self.output_ceiling)
 
     while True:
+      if self.hard_max_usd > 0 and self.usage.estimated_usd >= self.hard_max_usd:
+        await self.session.log(
+            f"llm: HARD_MAX_TASK_USD (${self.hard_max_usd:.2f}) reached "
+            f"(spent ~${self.usage.estimated_usd:.2f}); stopping cleanly"
+        )
+        raise OutOfTime(f"hard USD cap ${self.hard_max_usd:.2f} reached")
       left = self.session.time_left()
       if left is not None and left <= reserve_sec:
         raise OutOfTime(f"only {left:.0f}s left (reserve {reserve_sec:.0f}s)")
