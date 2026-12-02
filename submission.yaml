@@ -1,17 +1,19 @@
 name: ple-mea-harness
-# Local dev mode (Ollama on RTX 4080, $0 API cost).
-# For final Stage 2 submission & dev artifacts export, switch to:
+# Dev & Stage 1 R&D on google-cloud/glm-5.2 (un-upgraded $300 GCP trial — $0 real spend!).
+# Before final Stage 2 submission, flip this 1 line to:
 #   model_api: google-cloud/gemini-4-neon
-# and remove model_base_url, raising MAX_OUTPUT_TOKENS to "32000" and COMPACT_AT_TOKENS to "500000".
-model_api: openai-compatible/qwen3:8b
-model_base_url: https://llm.example.org/v1
+# (with MULTIMODAL_IMAGES: "1", MAX_OUTPUT_TOKENS: "32000", COMPACT_AT_TOKENS: "350000").
+# Switching model_api for Stage 2 after generating local dev artifacts is explicitly allowed by Kaggle PLE rules.
+model_api: google-cloud/glm-5.2
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+  && uv pip uninstall --python /opt/harness/venv/bin/python opencv-python
+  && uv pip install --python /opt/harness/venv/bin/python opencv-python-headless==4.11.0.86
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
-  MAX_OUTPUT_TOKENS: "8192"
-  COMPACT_AT_TOKENS: "24000"
+  MAX_OUTPUT_TOKENS: "24000"
+  COMPACT_AT_TOKENS: "120000"
   MULTIMODAL_IMAGES: "0"
   ENABLE_MCP_HARVEST: "1"
   ENABLE_ENG_TOOLS: "1"
@@ -19,4 +21,8 @@ env:
   ENABLE_COST_OPT: "1"
   ENABLE_PE_AUDIT: "1"
   ENABLE_BEST_OF_N: "1"
-  MAX_MEA_ROUNDS: "5"
+  MAX_MEA_ROUNDS: "4"
+  MAX_SUBTASK_TURNS: "75"
+  MAX_AUDIT_TURNS: "24"
+  MAX_TASK_USD: "6.00"
+  HARD_MAX_TASK_USD: "8.50"

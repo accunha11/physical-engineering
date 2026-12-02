@@ -154,16 +154,30 @@ class ExternalState:
     for raw in specs:
       if not isinstance(raw, dict):
         continue
-      path = str(raw.get("path") or "").strip()
-      if not path:
+      raw_path = str(raw.get("path") or "").strip()
+      if not raw_path:
         continue
+      # Strip parenthetical prose annotations e.g. "calc_book.xlsx (inside submission.zip)"
+      note = ""
+      if " (" in raw_path and raw_path.endswith(")"):
+        base_part, note_part = raw_path.split(" (", 1)
+        path = base_part.strip()
+        note = note_part[:-1].strip()
+      else:
+        path = raw_path
+      # Reject obvious prose sentences that are not file paths
+      if not path or len(path) > 260 or "\n" in path or "  " in path:
+        continue
+      fmt = str(raw.get("expected_format") or "").strip()
+      if note and note.lower() not in fmt.lower():
+        fmt = f"{fmt} ({note})".strip() if fmt else note
       if path not in self.artifacts:
         self.artifacts[path] = ArtifactRecord(
             path=path,
-            expected_format=str(raw.get("expected_format") or "").strip(),
+            expected_format=fmt,
         )
-      elif raw.get("expected_format"):
-        self.artifacts[path].expected_format = str(raw["expected_format"]).strip()
+      elif fmt:
+        self.artifacts[path].expected_format = fmt
     self.save()
 
   def apply_audit_report(

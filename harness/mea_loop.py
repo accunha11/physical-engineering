@@ -31,7 +31,7 @@ from harness.llm_client import (
     visible,
 )
 from harness.state import ExternalState
-from harness.tools import ToolRouter, make_tool
+from harness.tools import TOOL_SUBMIT_AUDIT, ToolRouter, make_tool
 from harness.triage import TriageResult, run_step0_triage
 
 
@@ -136,23 +136,31 @@ EXECUTOR_SYSTEM = """You are a licensed-PE-grade physical-engineering Executor w
 Your tools act inside the task container (`workdir`: {workdir}).{mcp_note}
 
 Engineering Execution Discipline:
-1. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
-2. Use `read_document` (backed by `/opt/harness` PyMuPDF/openpyxl/python-docx/ezdxf/zipfile) to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly — never run raw `cat` on binary files or fail on missing container libraries. Use `inspect_drawing` (index -> zones -> 300-DPI crop) for dense engineering drawings.
-3. Persist extracted governing specs, dimensions, code limits, conflict resolutions, and template column schemas into `/tmp/ple_work_notes.md` (outside `output/`!) so repair/optimization rounds can read verified notes immediately without re-parsing every PDF.
-4. Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
-5. Produce real binary/office files (`.xlsx`, `.docx`, `.pdf`, `.dxf`, `.ifc`, `.zip`) via Python libraries. Whenever the task expects a `.zip` deliverable (e.g., `output/submission.zip`), build the `.zip` archive and inspect it with `read_document` to verify EVERY required member is present and non-empty.
-6. For MCP workplace tasks (mail, chat, calendar, tracker), execute EVERY required closeout/reply/work-package action via `mcp_call` in addition to writing files.
-7. Only stop without calling a tool once EVERY deliverable file (and `.zip` archive if required) exists on disk, is non-empty, and has been verified."""
+1. EXHAUSTIVE CORPUS COVERAGE: Inspect EVERY project file listed in the Step-0 Project Manifest (specs, owner standards, criteria PDFs, memos, letters, drawings, schedules, vendor datasheets, procurement/price books, and MCP communications). Never skip a memo, addendum, drawing note, or trailing PDF section — hidden constraints and exceptions live there!
+2. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
+3. Use `read_document` (backed by `/opt/harness` PyMuPDF/openpyxl/python-docx/ezdxf/zipfile) to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly — never run raw `cat` on binary files or fail on missing container libraries. Use `inspect_drawing` (index -> zones -> 300-DPI crop) for dense engineering drawings.
+4. Persist ALL extracted governing specs, dimensions, code limits, package-level/global constraints (standardization caps, shared trays/banks/manifolds, portfolio limits), conflict resolutions, and template column schemas into `/tmp/ple_work_notes.md` (outside `output/`!) so repair/optimization rounds can read verified notes immediately without re-parsing every PDF.
+5. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
+   - Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
+   - Ensure 100% numerical agreement across ALL deliverables (schedules, workbooks, CAD/IFC models, cost ledgers, and narrative summaries — recompute every total from raw schedule rows + unit price tables).
+   - In every narrative deliverable (e.g., `design_basis.md`, memos, reports, constraint registers), explicitly state and cite EVERY governing code/standard, precedence order, boundary condition, assumption, exception, and numerical basis with exact source filename and section/page.
+6. Produce real binary/office files (`.xlsx`, `.docx`, `.pdf`, `.dxf`, `.ifc`, `.zip`) via Python libraries. Whenever the task expects a `.zip` deliverable (e.g., `output/submission.zip`), build the `.zip` archive and inspect it with `read_document` to verify EVERY required member is present and non-empty.
+7. For MCP workplace tasks (mail, chat, calendar, tracker), execute EVERY required closeout/reply/work-package action via `mcp_call` in addition to writing files.
+8. Only stop without calling a tool once EVERY deliverable file (and `.zip` archive if required) exists on disk, is non-empty, and has been verified."""
 
 AUDITOR_SYSTEM = """You are a Blind, Read-Only Independent Physical-Engineering Auditor (licensed PE reviewer).
 You have ZERO write permissions and ZERO visibility into the Executor's internal reasoning. Trust NOTHING except physical files on disk and independent recomputation.
 
-Your Mandatory Audit Protocol:
+Your Mandatory Audit Protocol (be thorough AND efficient — consolidate checks into 1-2 comprehensive `verify_python` scripts so you finish well before the turn limit!):
 1. Review the deterministic Disk Probe first, then physically inspect EVERY required deliverable path (and every member inside any `.zip` archive) using `read_document`, `read_file`, and `verify_python`. Do NOT call `read_file` on large binary input files — use `read_document` with specific `pages`, `sheet`, or `zip_member` arguments.
 2. Check for disqualifying defects immediately:
    - Missing deliverable files, missing archive members, wrong filenames/paths, or unreadable/corrupt `.xlsx`/`.docx`/`.pdf`/`.ifc`/`.dxf`/`.zip`.
    - Placeholder text (`placeholder`, `TODO`, `TBD`, `N/A` where data is required, empty/header-only spreadsheets, zeroed-out schedules).
-3. Independently recompute headline engineering numbers from the raw source inputs using `verify_python` and the deterministic tools (`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`). Cross-check critical numbers in BOTH SI and Imperial units to catch factor-of-12 / factor-of-1000 / unit-basis mistakes.
+3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`):
+   a) **Unread-Document / Missing-Constraint Audit:** Check the Step-0 Project Manifest — did the deliverables and constraint register capture EVERY hard rule from EVERY spec, owner standard, memo, letter, drawing note, vendor sheet, and procurement book?
+   b) **Package-Level / Global Constraints:** Explicitly verify every cross-item/system-wide rule (standardization limits, distinct-size caps, shared duct-bank/tray/manifold limits, total equipment/port coverage). ONE failed package-level constraint fails ALL items!
+   c) **Zero-Tolerance Cross-File Reconciliation:** Recompute headline engineering numbers, totals, unit-price cost ledgers, and row-by-row matches across CSV/XLSX/DXF/IFC/MD/ZIP from raw source inputs (cross-checking SI & Imperial units). Fail ANY discrepancy!
+   d) **Narrative / Design-Basis Completeness:** Verify that every governing code, precedence rule, boundary condition, assumption, exception, and basis value required by the brief is explicitly stated and cited in the narrative deliverable(s).
 4. For IFC/BIM models: run `audit_ifc` and fail ANY hard clash, clearance violation, schema error, or unserved row/port.
 5. For cost-minimization / sizing tasks: extract and report the exact verified numeric `objective_cost` so the Manager can compare candidates.
 {pe_rubric_section}
@@ -236,7 +244,17 @@ for p in paths:
                 item["placeholder_hits"] = len(hits)
     out.append(item)
 work_notes = pathlib.Path("/tmp/ple_work_notes.md")
-print(json.dumps({{"deliverables": out, "work_notes_exists": work_notes.exists(), "work_notes_bytes": work_notes.stat().st_size if work_notes.exists() else 0}}))
+notes_text = ""
+if work_notes.exists():
+    notes_text = work_notes.read_text(encoding="utf-8", errors="replace")[:18000]
+scripts = sorted(str(p) for p in pathlib.Path("/tmp").glob("*.py"))[:15]
+print(json.dumps({{
+    "deliverables": out,
+    "work_notes_exists": work_notes.exists(),
+    "work_notes_bytes": work_notes.stat().st_size if work_notes.exists() else 0,
+    "work_notes_text": notes_text,
+    "tmp_scripts": scripts,
+}}))
 """.strip()
   try:
     res = await session.exec(f"python3 - <<'PLE_PROBE_EOF'\n{probe_code}\nPLE_PROBE_EOF", timeout_sec=30)
@@ -244,17 +262,45 @@ print(json.dumps({{"deliverables": out, "work_notes_exists": work_notes.exists()
     start = raw.find("{")
     data = json.loads(raw[start:]) if start >= 0 else {}
   except Exception as exc:
-    return f"Disk probe error: {exc}"
+    return f"Disk probe error: {exc}", {}, False
 
   lines = ["### Deterministic Deliverable Disk Probe (Ground Truth)"]
+  any_exists = False
+  # Index members inside any existing zip archives so archive-only deliverables
+  # are recognized as PRESENT INSIDE <zip> rather than falsely flagged MISSING.
+  zip_member_index: dict[str, tuple[str, int]] = {}
+  for item in data.get("deliverables") or []:
+    if "zip_members" in item:
+      zpath = item["path"]
+      for m in item["zip_members"]:
+        mname = str(m.get("name") or "")
+        msize = int(m.get("size") or 0)
+        zip_member_index[mname] = (zpath, msize)
+        zip_member_index[os.path.basename(mname)] = (zpath, msize)
+
   for item in data.get("deliverables") or []:
     p = item["path"]
     exists = bool(item.get("exists"))
     size = int(item.get("size") or 0)
+    in_zip_info = None
+    if not exists:
+      bname = os.path.basename(p)
+      if p in zip_member_index:
+        in_zip_info = zip_member_index[p]
+      elif bname in zip_member_index:
+        in_zip_info = zip_member_index[bname]
+      if in_zip_info and in_zip_info[1] > 0:
+        exists = True
+        size = in_zip_info[1]
+    if exists and size > 0:
+      any_exists = True
     if p in state.artifacts:
       state.artifacts[p].exists = exists
       state.artifacts[p].size_bytes = size
-    status_str = f"EXISTS ({size:,} bytes)" if exists else "MISSING"
+    if in_zip_info:
+      status_str = f"PRESENT INSIDE {in_zip_info[0]} ({size:,} bytes)"
+    else:
+      status_str = f"EXISTS ({size:,} bytes)" if exists else "MISSING"
     extra = ""
     if "zip_members" in item:
       members = ", ".join(f"{m['name']} ({m['size']:,}B)" for m in item["zip_members"][:15])
@@ -264,10 +310,12 @@ print(json.dumps({{"deliverables": out, "work_notes_exists": work_notes.exists()
     if item.get("placeholder_hits"):
       extra += f" | WARNING: {item['placeholder_hits']} placeholder/TODO hit(s)"
     lines.append(f"- `{p}`: {status_str}{extra}")
+  if data.get("tmp_scripts"):
+    lines.append("- Existing builder scripts in `/tmp`: " + ", ".join(data["tmp_scripts"]))
   if data.get("work_notes_exists"):
-    lines.append(f"- `/tmp/ple_work_notes.md`: EXISTS ({data.get('work_notes_bytes', 0):,} bytes) — read this first!")
+    lines.append(f"- `/tmp/ple_work_notes.md`: EXISTS ({data.get('work_notes_bytes', 0):,} bytes)")
   state.save()
-  return "\n".join(lines)
+  return "\n".join(lines), data, any_exists
 
 
 def _dedupe_and_cap_calls(
@@ -443,6 +491,7 @@ async def _run_fresh_executor(
     triage: TriageResult,
     subtask: dict[str, Any],
     disk_probe: str,
+    probe_data: dict[str, Any],
     round_num: int,
     *,
     max_turns: int,
@@ -489,10 +538,19 @@ async def _run_fresh_executor(
       contract_lines.append(str(subtask["failure_focus"]))
     for g in last_gaps[:12]:
       contract_lines.append(f"- {g}")
+  notes_text = str(probe_data.get("work_notes_text") or "").strip()
+  if notes_text:
+    contract_lines.append(
+        "\n## Extracted Engineering Work Notes Already Saved in `/tmp/ple_work_notes.md`\n"
+        "Use these verified notes directly — DO NOT waste turns re-reading files that are already extracted below!\n\n"
+        + notes_text[:16000]
+    )
   contract_lines.append(
-      "\nExecute this contract completely with zero placeholders. If `/tmp/ple_work_notes.md` "
-      "exists, read it first; otherwise save extracted specs/tables there as you work. "
-      "Ensure EVERY required output file AND any required `.zip` archive exists and is verified via `read_document` before replying."
+      "\nExecute this contract completely with zero placeholders. Write modular Python "
+      "builder scripts under `/tmp/` (use `write_file` with `append=true` if a script "
+      "is large — never emit giant single-call JSON blobs), execute them to produce "
+      "EVERY required deliverable AND any required `.zip` archive on disk, and verify "
+      "them via `read_document` before finishing."
   )
 
   messages: list[dict[str, Any]] = [
@@ -509,12 +567,27 @@ async def _run_fresh_executor(
   tools = router.executor_tools()
   nudges = 0
   last_summary = ""
+  wrote_any = False
 
   for turn in range(max_turns):
     left = session.time_left()
     if left is not None and left <= reserve_sec:
       await session.log(f"executor r{round_num}: stopping for reserve ({left:.0f}s left)")
       break
+
+    # Mid-subtask write checkpoint nudge: prevent spending all 32 turns reading
+    # inputs without ever authoring a working deliverable on disk!
+    if turn == max_turns // 2 and not wrote_any and max_turns >= 12:
+      messages.append({
+          "role": "user",
+          "content": (
+              f"MID-SUBTASK CHECKPOINT (turn {turn}/{max_turns}): You have not "
+              "written any deliverable file yet! Immediately persist your extracted "
+              "facts/dimensions to `/tmp/ple_work_notes.md`, then write and run a "
+              "complete, working deliverable implementation right now so you have "
+              "remaining turns to test and fix any clashes or errors."
+          ),
+      })
 
     try:
       reply = await llm.complete(
@@ -526,6 +599,21 @@ async def _run_fresh_executor(
       )
     except OutOfTime:
       break
+
+    # Guard against truncated tool calls when hitting max_output: NEVER append
+    # a broken/truncated tool_call turn to history (prevents Vertex/GLM 400s!).
+    if reply.calls and reply.finish == "length":
+      bad_trunc = any(isinstance(parse_arguments(dict(c)), str) for c in reply.calls.values())
+      if bad_trunc:
+        await session.log(f"exec r{round_num} t{turn+1}: discarded truncated tool call (finish=length); nudging modular write")
+        messages.append({
+            "role": "user",
+            "content": (
+                "Your previous tool call was cut off at the output token limit. "
+                "Write smaller modular scripts (or use `write_file` with `append=true` in <=200-line chunks) and continue."
+            ),
+        })
+        continue
 
     if reply.text or reply.calls:
       messages.append(reply.to_message())
@@ -565,6 +653,8 @@ async def _run_fresh_executor(
       await session.log(
           f"exec r{round_num} t{turn+1}: {call['name']} {call['arguments'][:160]}"
       )
+      if call["name"] in ("write_file", "edit_file"):
+        wrote_any = True
       if isinstance(args, dict):
         result_text, img_blocks = await router.execute(
             call["name"], args, read_only=False
@@ -640,22 +730,52 @@ async def _run_blind_auditor(
     left = session.time_left()
     if left is not None and left <= reserve_sec:
       break
-    force_submit = turn == max_turns - 1
-    if force_submit:
+    turns_left = max_turns - turn
+    force_submit = turns_left <= 2
+    if turns_left == 4 and max_turns >= 8:
       messages.append({
           "role": "user",
-          "content": "Audit turn limit reached. Call `submit_audit_report` right now with all findings.",
+          "content": (
+              "AUDIT DEADLINE WARNING (4 turns left): Consolidate any remaining "
+              "recomputation/reconciliation checks into ONE `verify_python` call now, "
+              "then call `submit_audit_report` with every verified defect and exact failure coordinates."
+          ),
       })
+    elif force_submit:
+      messages.append({
+          "role": "user",
+          "content": (
+              f"AUDIT FINAL CALL ({turns_left} turn(s) left): STOP running reads/scripts. "
+              "Call `submit_audit_report` RIGHT NOW with your structured verdict, objective_cost, "
+              "constraint_verdicts, artifact_checks, and critical_gaps."
+          ),
+      })
+    active_tools = [TOOL_SUBMIT_AUDIT] if force_submit else tools
     try:
       reply = await llm.complete(
           messages,
-          tools=tools,
+          tools=active_tools,
           tool_choice="auto",
           effort="high",
           reserve_sec=reserve_sec,
       )
     except OutOfTime:
       break
+
+    # Guard against truncated tool calls when hitting max_output: NEVER append
+    # a broken/truncated tool_call turn to history (prevents Vertex/GLM 400s!).
+    if reply.calls and reply.finish == "length":
+      bad_trunc = any(isinstance(parse_arguments(dict(c)), str) for c in reply.calls.values())
+      if bad_trunc:
+        await session.log(f"audit r{round_num} t{turn+1}: discarded truncated tool call (finish=length); nudging concise audit call")
+        messages.append({
+            "role": "user",
+            "content": (
+                "Your previous tool call was cut off at the output token limit. "
+                "Keep your `verify_python` script or `submit_audit_report` evidence strings concise (<=200 chars per constraint) and retry."
+            ),
+        })
+        continue
 
     if reply.text or reply.calls:
       messages.append(reply.to_message())
@@ -709,6 +829,10 @@ async def _run_blind_auditor(
 
     if submitted_report is not None:
       break
+
+    # Keep Auditor prompt lean & cache-friendly during multi-turn verification
+    if (turn + 1) % 6 == 0:
+      surgical_clear_tool_results(messages, keep_recent_tools=5, min_chars=2000)
 
   if submitted_report is None:
     return {
@@ -773,9 +897,9 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
   enable_cost_opt = _env_bool("ENABLE_COST_OPT", True)
   enable_pe_audit = _env_bool("ENABLE_PE_AUDIT", True)
   enable_best_of_n = _env_bool("ENABLE_BEST_OF_N", True)
-  max_mea_rounds = _env_int("MAX_MEA_ROUNDS", 6)
-  max_subtask_turns = _env_int("MAX_SUBTASK_TURNS", 32)
-  max_audit_turns = _env_int("MAX_AUDIT_TURNS", 18)
+  max_mea_rounds = _env_int("MAX_MEA_ROUNDS", 4)
+  max_subtask_turns = _env_int("MAX_SUBTASK_TURNS", 75)
+  max_audit_turns = _env_int("MAX_AUDIT_TURNS", 24)
   max_opt_candidates = _env_int("MAX_OPTIMIZE_CANDIDATES", 2)
   max_task_usd = _env_float("MAX_TASK_USD", 12.0)
 
@@ -836,8 +960,9 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
       })
       state.save()
 
-      # 2a. Fresh-Context Bounded Executor (fed deterministic ground-truth disk probe)
-      pre_probe = await _probe_deliverables_on_disk(session, state)
+      # 2a. Fresh-Context Bounded Executor (fed deterministic ground-truth disk probe + work notes)
+      pre_probe, pre_data, _ = await _probe_deliverables_on_disk(session, state)
+      round_turns = max_subtask_turns if round_num == 1 else max(40, max_subtask_turns - 15)
       exec_summary = await _run_fresh_executor(
           session,
           llm,
@@ -846,8 +971,9 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
           triage,
           subtask,
           pre_probe,
+          pre_data,
           round_num,
-          max_turns=max_subtask_turns,
+          max_turns=round_turns,
           reserve_sec=finalize_sec,
       )
       if exec_summary:
@@ -863,19 +989,45 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
         break
 
       # 2b. Zero-Token Disk Probe + Blind Read-Only Independent Auditor
-      post_probe = await _probe_deliverables_on_disk(session, state)
-      report = await _run_blind_auditor(
-          session,
-          llm,
-          router,
-          state,
-          triage,
-          post_probe,
-          round_num,
-          enable_pe_audit=enable_pe_audit and not trivial,
-          max_turns=max_audit_turns,
-          reserve_sec=hard_done_sec,
-      )
+      post_probe, _, any_deliverable_exists = await _probe_deliverables_on_disk(session, state)
+      if state.artifacts and not any_deliverable_exists and not trivial:
+        # Zero-token short-circuit: do NOT burn 15 Auditor LLM calls to confirm an empty output/ dir!
+        await session.log(f"mea r{round_num}: disk probe found 0 deliverable files -> skipping LLM audit, forcing immediate build")
+        report = {
+            "overall_pass": False,
+            "constraint_verdicts": [
+                {
+                    "id": c.id,
+                    "status": "failed",
+                    "evidence": "Zero deliverables exist on disk yet.",
+                    "failure_coordinates": "output/ directory empty",
+                }
+                for c in state.constraints.values()
+                if c.category == "hard_constraint"
+            ],
+            "artifact_checks": [
+                {"path": p, "exists": False, "status": "failed", "notes": "Missing on disk"}
+                for p in state.artifacts
+            ],
+            "critical_gaps": [
+                f"MISSING DELIVERABLE: {p} does not exist on disk yet. Stop reading and write+run your Python generator script to build all deliverables NOW."
+                for p in state.artifacts
+            ],
+            "summary": "Deterministic Disk Probe found zero deliverables on disk; immediate build required.",
+        }
+      else:
+        report = await _run_blind_auditor(
+            session,
+            llm,
+            router,
+            state,
+            triage,
+            post_probe,
+            round_num,
+            enable_pe_audit=enable_pe_audit and not trivial,
+            max_turns=max_audit_turns,
+            reserve_sec=hard_done_sec,
+        )
       audit_entry = state.apply_audit_report(round_num, report)
       await session.log(
           f"mea r{round_num} audit: pass={audit_entry['overall_pass']} "

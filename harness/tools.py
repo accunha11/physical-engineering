@@ -16,6 +16,7 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import gc
 import hashlib
@@ -150,12 +151,13 @@ TOOL_AUDIT_IFC = make_tool(
 )
 TOOL_INSPECT_DRAWING = make_tool(
     "inspect_drawing",
-    "Inspect engineering drawings (PDF, DXF, IFC) via coordinate-primed "
-    "coarse-to-fine cropping in `/opt/harness`. Modes: 'index' (extract vector "
-    "text + normalized (x,y) coordinates per page), 'zones' (auto-extract title "
-    "block/notes/revision zones), 'crop' (render 300-DPI crop with alphanumeric grid).",
+    "Inspect engineering drawings (PDF, DXF, PNG, JPG, TIF) via coordinate-primed "
+    "coarse-to-fine cropping and offline OCR in `/opt/harness`. Modes: 'index' "
+    "(extract text + normalized [x0,y0,x1,y1] coordinates across full sheet), "
+    "'zones' (auto-extract title block/notes/revision zones), 'crop' (render "
+    "high-res crop with alphanumeric grid + detailed OCR inside bbox_norm).",
     ["path", "mode"],
-    path={"type": "string", "description": "Container path to PDF/DXF drawing."},
+    path={"type": "string", "description": "Container path to PDF, DXF, or raster PNG/JPG drawing."},
     mode={"type": "string", "enum": ["index", "zones", "crop"]},
     page={"type": "integer", "description": "1-based PDF page number (default 1)."},
     bbox_norm={
@@ -395,9 +397,14 @@ class ToolRouter:
 
       if name == "read_file":
         path = str(args["path"])
-        raw = await self.session.read_file(path)
         ext = pathlib.Path(path).suffix.lower()
-        if ext in (".pdf", ".docx", ".xlsx", ".xlsm", ".zip", ".dxf", ".ifc", ".ply", ".las", ".png", ".jpg", ".jpeg", ".dwg", ".rvt", ".bin"):
+        if ext in (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"):
+          return (
+              f"'{path}' is a raster drawing image. Call `inspect_drawing(path='{path}', mode='index')` "
+              "or `mode='crop'` to extract all coordinate-primed callouts and dimensions cleanly."
+          ), None
+        raw = await self.session.read_file(path)
+        if ext in (".pdf", ".docx", ".xlsx", ".xlsm", ".zip", ".dxf", ".ifc", ".ply", ".las", ".dwg", ".rvt", ".bin"):
           return self._parse_doc_bytes(path, raw), None
         return clip(raw.decode("utf-8", "replace"), 24_000), None
 
@@ -486,7 +493,9 @@ class ToolRouter:
         return self._run_unit_check(args), None
 
       return f"error: unknown tool '{name}'", None
-    except (taskbridge.TaskError, KeyError, ValueError, OSError) as exc:
+    except asyncio.CancelledError:
+      raise
+    except Exception as exc:
       return f"error: {type(exc).__name__}: {exc}", None
 
   def _parse_doc_bytes(

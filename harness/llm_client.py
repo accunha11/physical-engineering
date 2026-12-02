@@ -73,6 +73,9 @@ MODEL_PRICING: dict[str, tuple[float, float, float]] = {
     "gemini-4-carbon": (4.00, 20.00, 0.20),
     "gemini-4-argon": (4.00, 20.00, 0.20),
     "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "glm-5.2": (1.00, 4.00, 0.20),
+    "gemma-4-26b": (0.20, 0.60, 0.05),
+    "gpt-oss-120b": (0.15, 0.60, 0.04),
 }
 
 
@@ -243,6 +246,15 @@ class StreamReply:
       return False
 
   def to_message(self) -> dict[str, Any]:
+    raw = getattr(self, "_raw_message", None)
+    if isinstance(raw, dict):
+      out = dict(raw)
+      if self.calls and "tool_calls" in out:
+        # Reflect any normalized JSON arguments written by parse_arguments()
+        for tc_out, c in zip(out["tool_calls"], self.calls.values()):
+          if isinstance(tc_out, dict) and isinstance(tc_out.get("function"), dict):
+            tc_out["function"]["arguments"] = c["arguments"]
+      return out
     msg: dict[str, Any] = {
         **self.extra,
         "role": "assistant",
@@ -364,6 +376,7 @@ class LLMClient:
     )
     self.token_limit_param = "max_completion_tokens"
     self.supports_effort = True
+    self.use_streaming = os.environ.get("USE_STREAMING", "1").strip().lower() not in ("0", "false", "no")
     try:
       self.hard_max_usd = float(os.environ.get("HARD_MAX_TASK_USD", "0") or "0")
     except ValueError:
@@ -417,6 +430,52 @@ class LLMClient:
       else:
         out[idx] = {**m, "cache_control": {"type": "ephemeral"}}
     return out
+
+  async def _nonstream_once(
+      self,
+      messages: list[dict[str, Any]],
+      tools: list[dict[str, Any]] | None,
+      tool_choice: str,
+      effort: str | None,
+      max_output: int,
+      timeout_sec: float | None,
+  ) -> StreamReply:
+    kwargs: dict[str, Any] = {
+        "model": self.model,
+        "messages": self._mark_cache(messages),
+        "stream": False,
+        self.token_limit_param: max_output,
+    }
+    if tools:
+      kwargs["tools"] = tools
+      kwargs["tool_choice"] = tool_choice
+    resolved_effort = self._resolve_effort(effort)
+    if resolved_effort:
+      kwargs["reasoning_effort"] = resolved_effort
+
+    coro = self.client.chat.completions.create(**kwargs)
+    resp = await asyncio.wait_for(coro, timeout=max(5.0, timeout_sec)) if timeout_sec is not None else await coro
+
+    reply = StreamReply()
+    reply.usage = resp.usage
+    choice = resp.choices[0]
+    reply.finish = choice.finish_reason
+    msg = choice.message
+    reply.text = msg.content or ""
+    dumped = msg.model_dump(exclude_none=True)
+    # Preserve raw provider fields (e.g. Gemini thought_signature, Claude thinking_blocks)
+    reply._raw_message = _drop_unsigned_thinking(dumped)
+    for i, tc in enumerate(msg.tool_calls or []):
+      tc_dump = tc.model_dump(exclude_none=True)
+      fn_dump = tc_dump.get("function") or {}
+      reply.calls[i] = {
+          "id": tc.id or f"call_{i}",
+          "name": tc.function.name or "",
+          "arguments": tc.function.arguments or "",
+          "extra": {k: v for k, v in tc_dump.items() if k not in CALL_FIELDS},
+          "function_extra": {k: v for k, v in fn_dump.items() if k not in FUNCTION_FIELDS},
+      }
+    return reply
 
   async def _stream_once(
       self,
@@ -512,14 +571,28 @@ class LLMClient:
       call_timeout = None if left is None else min(1200.0, max(10.0, left - reserve_sec))
 
       try:
-        reply = await self._stream_once(
-            messages, tools, tool_choice, effort, out_limit, call_timeout
-        )
+        if self.use_streaming:
+          reply = await self._stream_once(
+              messages, tools, tool_choice, effort, out_limit, call_timeout
+          )
+        else:
+          reply = await self._nonstream_once(
+              messages, tools, tool_choice, effort, out_limit, call_timeout
+          )
       except asyncio.TimeoutError:
         raise OutOfTime("model call hit step timeout") from None
       except (openai.OpenAIError, ConnectionError, OSError) as exc:
         status = getattr(exc, "status_code", None)
         text = str(exc)
+
+        # Some Vertex AI trial accounts reject streamGenerateContent at high effort
+        # with 403 while permitting non-streaming generateContent -> auto-fallback!
+        if status == 403 and self.use_streaming:
+          self.use_streaming = False
+          await self.session.log(
+              "llm: 403 on streaming call; falling back to non-streaming mode"
+          )
+          continue
 
         # Handle 400 / BadRequest adaptations without blindly retrying unchanged
         if status == 400 or isinstance(exc, StreamBadRequest):
@@ -543,6 +616,21 @@ class LLMClient:
           if "max_tokens" in text.lower() and out_limit > MIN_OUTPUT:
             out_limit = max(MIN_OUTPUT, out_limit // 2)
             await self.session.log(f"llm: lowering output limit to {out_limit}")
+            continue
+          if ("valid json" in text.lower() or "invalid_argument" in text.lower()) and len(messages) > 3:
+            # Drop the trailing malformed assistant+tool exchange and ask model to retry cleanly
+            while len(messages) > 3 and messages[-1].get("role") == "tool":
+              messages.pop()
+            if len(messages) > 3 and messages[-1].get("role") == "assistant":
+              messages.pop()
+            messages.append({
+                "role": "user",
+                "content": (
+                    "Your previous tool call produced malformed JSON or hit an output limit. "
+                    "Retry cleanly with valid, compact JSON arguments (write large scripts in parts using append=true)."
+                ),
+            })
+            await self.session.log("llm: recovered from 400 malformed-JSON turn by rolling back last exchange")
             continue
           raise
 
