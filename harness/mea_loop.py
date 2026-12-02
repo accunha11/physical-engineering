@@ -159,7 +159,7 @@ Your Mandatory Audit Protocol (be thorough AND efficient — consolidate checks 
 3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`):
    a) **Unread-Document / Missing-Constraint Audit:** Check the Step-0 Project Manifest — did the deliverables and constraint register capture EVERY hard rule from EVERY spec, owner standard, memo, letter, drawing note, vendor sheet, and procurement book?
    b) **Package-Level / Global Constraints:** Explicitly verify every cross-item/system-wide rule (standardization limits, distinct-size caps, shared duct-bank/tray/manifold limits, total equipment/port coverage). ONE failed package-level constraint fails ALL items!
-   c) **Zero-Tolerance Cross-File Reconciliation:** Recompute headline engineering numbers, totals, unit-price cost ledgers, and row-by-row matches across CSV/XLSX/DXF/IFC/MD/ZIP from raw source inputs (cross-checking SI & Imperial units). Fail ANY discrepancy!
+   c) **Zero-Tolerance Cross-File Reconciliation (ANTI-RUBBER-STAMP RULE):** NEVER copy `objective_cost`, totals, or compliance claims from the Executor's workbook/report. ALWAYS recompute costs, loads, capacities, margins, and row-by-row matches directly from the raw deliverable schedule + raw project price-book/spec tables inside `verify_python` (cross-checking SI & Imperial units). FAIL `overall_pass` if ANY recomputed total disagrees by >0.5% or ANY row/constraint fails!
    d) **Narrative / Design-Basis Completeness:** Verify that every governing code, precedence rule, boundary condition, assumption, exception, and basis value required by the brief is explicitly stated and cited in the narrative deliverable(s).
 4. For IFC/BIM models: run `audit_ifc` and fail ANY hard clash, clearance violation, schema error, or unserved row/port.
 5. For cost-minimization / sizing tasks: extract and report the exact verified numeric `objective_cost` so the Manager can compare candidates.
@@ -284,9 +284,10 @@ print(json.dumps({{
     size = int(item.get("size") or 0)
     in_zip_info = None
     if not exists:
-      bname = os.path.basename(p)
-      if p in zip_member_index:
-        in_zip_info = zip_member_index[p]
+      member_candidate = p.split("::")[-1].strip() if "::" in p else p
+      bname = os.path.basename(member_candidate)
+      if member_candidate in zip_member_index:
+        in_zip_info = zip_member_index[member_candidate]
       elif bname in zip_member_index:
         in_zip_info = zip_member_index[bname]
       if in_zip_info and in_zip_info[1] > 0:
@@ -806,6 +807,20 @@ async def _run_blind_auditor(
           f"audit r{round_num} t{turn+1}: {call['name']} {call['arguments'][:160]}"
       )
       if call["name"] == "submit_audit_report" and isinstance(args, dict):
+        if (
+            "overall_pass" not in args
+            or (not args.get("summary") and not args.get("constraint_verdicts"))
+        ):
+          messages.append({
+              "role": "tool",
+              "tool_call_id": call["id"],
+              "content": (
+                  "error: submit_audit_report was empty or missing required fields. "
+                  "You MUST provide `overall_pass`, `constraint_verdicts`, `artifact_checks`, "
+                  "`critical_gaps`, and `summary`."
+              ),
+          })
+          continue
         submitted_report = args
         messages.append({
             "role": "tool",
