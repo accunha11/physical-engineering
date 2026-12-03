@@ -41,7 +41,7 @@ MUTATING_TOOL_RE = re.compile(
 # Self-contained Python 3 scanner executed inside the task container (stdlib only
 # with opportunistic metadata extraction if pypdf/fitz/openpyxl exist).
 TRIAGE_SCRIPT = r"""
-import csv, json, os, pathlib, re, zipfile, xml.etree.ElementTree as ET
+import csv, hashlib, json, os, pathlib, re, zipfile, xml.etree.ElementTree as ET
 
 roots = []
 cwd = pathlib.Path(os.getcwd())
@@ -53,6 +53,7 @@ for extra in (pathlib.Path("/app/files"), pathlib.Path("/filesystem"), pathlib.P
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".cache", "proc", "sys", "dev"}
 files = []
 ext_counts = {}
+output_initial_hashes = {}
 for root in roots:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
@@ -64,6 +65,11 @@ for root in roots:
                 st = p.stat()
             except OSError:
                 continue
+            if "/output/" in str(p).lower() and st.st_size < 1_000_000:
+                try:
+                    output_initial_hashes[str(p)] = hashlib.sha256(p.read_bytes()).hexdigest()
+                except Exception:
+                    pass
             ext = p.suffix.lower() or "(noext)"
             ext_counts[ext] = ext_counts.get(ext, 0) + 1
             meta = {}
@@ -126,6 +132,7 @@ print(json.dumps({
     "total_files": len(files),
     "ext_counts": ext_counts,
     "container_packages": sorted(pkgs.keys()),
+    "output_initial_hashes": output_initial_hashes,
     "files": files[:180],
 }, ensure_ascii=False))
 """.strip()

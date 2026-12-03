@@ -106,6 +106,7 @@ class ExternalState:
     self.best_objective_cost: float | None = None
     self.best_final_summary: str = ""
     self.checkpoint_manifest: dict[str, dict[str, Any]] = {}
+    self.initial_output_hashes: dict[str, str] = {}
     self.save()
 
   def cleanup(self) -> None:

@@ -136,10 +136,10 @@ EXECUTOR_SYSTEM = """You are a licensed-PE-grade physical-engineering Executor w
 Your tools act inside the task container (`workdir`: {workdir}).{mcp_note}
 
 Engineering Execution Discipline:
-1. EXHAUSTIVE CORPUS COVERAGE: Inspect EVERY project file listed in the Step-0 Project Manifest (specs, owner standards, criteria PDFs, memos, letters, drawings, schedules, vendor datasheets, procurement/price books, and MCP communications). Never skip a memo, addendum, drawing note, or trailing PDF section — hidden constraints and exceptions live there!
-2. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
-3. Use `read_document` (backed by `/opt/harness` PyMuPDF/openpyxl/python-docx/ezdxf/zipfile) to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly — never run raw `cat` on binary files or fail on missing container libraries. Use `inspect_drawing` (index -> zones -> 300-DPI crop) for dense engineering drawings.
-4. Persist ALL extracted governing specs, dimensions, code limits, package-level/global constraints (standardization caps, shared trays/banks/manifolds, portfolio limits), conflict resolutions, and template column schemas into `/tmp/ple_work_notes.md` (outside `output/`!) so repair/optimization rounds can read verified notes immediately without re-parsing every PDF.
+1. EXHAUSTIVE CORPUS COVERAGE & TIER-0 CONSTRAINT REGISTER: Inspect EVERY project file listed in the Step-0 Project Manifest (admin, owner BOD, criteria PDFs, specs, memos, letters, drawings, schedules, vendor datasheets, procurement/price books, and MCP communications). Never skip a memo, addendum, drawing note, or trailing PDF section — hidden constraints and exceptions live there! On ANY task that requires a `constraint_register` (`.csv` or `.xlsx`), omitting a constraint row forfeits grading credit EVEN IF the physical design passes it — log EVERY quantitative limit, code clause, siting/clearance/envelope rule, conflict resolution, and design-basis parameter from EVERY project file with exact source citations!
+2. DETERMINISTIC PARAMETRIC OPTIMIZATION (NEVER GUESS ONE DESIGN): On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that systematically enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum!
+3. ANTI-ANALYSIS-PARALYSIS ON RASTER DRAWINGS: Use `read_document` to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly. For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet and save all extracted coordinates/notes into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc numpy/PIL pixel-detector scripts in `/tmp/` without building and verifying an end-to-end deliverable first!
+4. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
 5. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
    - Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
    - Ensure 100% numerical agreement across ALL deliverables (schedules, workbooks, CAD/IFC models, cost ledgers, and narrative summaries — recompute every total from raw schedule rows + unit price tables).
@@ -157,7 +157,7 @@ Your Mandatory Audit Protocol (be thorough AND efficient — consolidate checks 
    - Missing deliverable files, missing archive members, wrong filenames/paths, or unreadable/corrupt `.xlsx`/`.docx`/`.pdf`/`.ifc`/`.dxf`/`.zip`.
    - Placeholder text (`placeholder`, `TODO`, `TBD`, `N/A` where data is required, empty/header-only spreadsheets, zeroed-out schedules).
 3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`):
-   a) **Unread-Document / Missing-Constraint Audit:** Check the Step-0 Project Manifest — did the deliverables and constraint register capture EVERY hard rule from EVERY spec, owner standard, memo, letter, drawing note, vendor sheet, and procurement book?
+   a) **Unread-Document & Tier-0 Constraint Register Completeness Audit:** Check EVERY file in the Step-0 Project Manifest — did the deliverables AND any required `constraint_register` (`.csv`/`.xlsx`) capture EVERY hard & soft rule from EVERY spec, owner BOD, memo, letter, drawing note, vendor sheet, and procurement book? Missing a constraint row forfeits passing design credit — FAIL `overall_pass` if ANY governing project constraint or source document is missing or inaccurate in the register!
    b) **Package-Level / Global Constraints:** Explicitly verify every cross-item/system-wide rule (standardization limits, distinct-size caps, shared duct-bank/tray/manifold limits, total equipment/port coverage). ONE failed package-level constraint fails ALL items!
    c) **Zero-Tolerance Cross-File Reconciliation (ANTI-RUBBER-STAMP RULE):** NEVER copy `objective_cost`, totals, or compliance claims from the Executor's workbook/report. ALWAYS recompute costs, loads, capacities, margins, and row-by-row matches directly from the raw deliverable schedule + raw project price-book/spec tables inside `verify_python` (cross-checking SI & Imperial units). FAIL `overall_pass` if ANY recomputed total disagrees by >0.5% or ANY row/constraint fails!
    d) **Narrative / Design-Basis Completeness:** Verify that every governing code, precedence rule, boundary condition, assumption, exception, and basis value required by the brief is explicitly stated and cited in the narrative deliverable(s).
@@ -217,19 +217,29 @@ def _is_trivial_task(session: taskbridge.Session, triage: TriageResult) -> bool:
 
 async def _probe_deliverables_on_disk(
     session: taskbridge.Session, state: ExternalState
-) -> str:
-  """Zero-token deterministic disk check of every registered deliverable path."""
+) -> tuple[str, dict[str, Any], bool]:
+  """Zero-token deterministic disk check of every registered deliverable path (incl. starter-stub detection)."""
   paths = list(state.artifacts.keys())
+  init_hashes = state.initial_output_hashes
   probe_code = f"""
-import json, os, pathlib, re, zipfile
+import hashlib, json, os, pathlib, re, zipfile
 paths = {json.dumps(paths)}
+init_hashes = {json.dumps(init_hashes)}
 out = []
 ph_re = re.compile(r"\\b(?:placeholder|TODO|TBD|insert here|dummy)\\b", re.I)
+stub_re = re.compile(r"stub was never replaced|no model was authored|raise NotImplementedError", re.I)
 for p in paths:
     pp = pathlib.Path(p)
-    item = {{"path": p, "exists": pp.exists() and pp.is_file(), "size": 0}}
+    item = {{"path": p, "exists": pp.exists() and pp.is_file(), "size": 0, "is_stub": False}}
     if item["exists"]:
-        item["size"] = pp.stat().st_size
+        sz = pp.stat().st_size
+        item["size"] = sz
+        if sz < 1_000_000 and p in init_hashes:
+            try:
+                if hashlib.sha256(pp.read_bytes()).hexdigest() == init_hashes[p]:
+                    item["is_stub"] = True
+            except Exception:
+                pass
         ext = pp.suffix.lower()
         if ext == ".zip":
             try:
@@ -239,6 +249,8 @@ for p in paths:
                 item["zip_error"] = str(e)
         elif ext in (".md", ".txt", ".csv", ".json", ".py", ".yaml", ".yml"):
             txt = pp.read_text(encoding="utf-8", errors="replace")[:40000]
+            if sz < 4096 and stub_re.search(txt):
+                item["is_stub"] = True
             hits = ph_re.findall(txt)
             if hits:
                 item["placeholder_hits"] = len(hits)
@@ -282,6 +294,7 @@ print(json.dumps({{
     p = item["path"]
     exists = bool(item.get("exists"))
     size = int(item.get("size") or 0)
+    is_stub = bool(item.get("is_stub"))
     in_zip_info = None
     if not exists:
       member_candidate = p.split("::")[-1].strip() if "::" in p else p
@@ -293,12 +306,14 @@ print(json.dumps({{
       if in_zip_info and in_zip_info[1] > 0:
         exists = True
         size = in_zip_info[1]
-    if exists and size > 0:
+    if exists and size > 0 and not is_stub:
       any_exists = True
     if p in state.artifacts:
-      state.artifacts[p].exists = exists
+      state.artifacts[p].exists = exists and not is_stub
       state.artifacts[p].size_bytes = size
-    if in_zip_info:
+    if is_stub:
+      status_str = f"UNCHANGED STARTER STUB ({size:,} bytes — MUST BE REPLACED!)"
+    elif in_zip_info:
       status_str = f"PRESENT INSIDE {in_zip_info[0]} ({size:,} bytes)"
     else:
       status_str = f"EXISTS ({size:,} bytes)" if exists else "MISSING"
@@ -568,7 +583,9 @@ async def _run_fresh_executor(
   tools = router.executor_tools()
   nudges = 0
   last_summary = ""
-  wrote_any = False
+  wrote_deliverable = False
+  mid_turn = max(6, int(max_turns * 0.45))
+  late_turn = max(mid_turn + 4, int(max_turns * 0.72))
 
   for turn in range(max_turns):
     left = session.time_left()
@@ -576,19 +593,27 @@ async def _run_fresh_executor(
       await session.log(f"executor r{round_num}: stopping for reserve ({left:.0f}s left)")
       break
 
-    # Mid-subtask write checkpoint nudge: prevent spending all 32 turns reading
-    # inputs without ever authoring a working deliverable on disk!
-    if turn == max_turns // 2 and not wrote_any and max_turns >= 12:
-      messages.append({
-          "role": "user",
-          "content": (
-              f"MID-SUBTASK CHECKPOINT (turn {turn}/{max_turns}): You have not "
-              "written any deliverable file yet! Immediately persist your extracted "
-              "facts/dimensions to `/tmp/ple_work_notes.md`, then write and run a "
-              "complete, working deliverable implementation right now so you have "
-              "remaining turns to test and fix any clashes or errors."
-          ),
-      })
+    # Real-deliverable checkpoint nudges (at 45% and 72% of turn budget):
+    # verify actual deliverables on disk so writing 20 `/tmp/` analysis scripts
+    # can NEVER mask an unbuilt deliverable or unchanged starter stub!
+    if max_turns >= 12 and turn in (mid_turn, late_turn) and not wrote_deliverable:
+      live_probe, _, has_real = await _probe_deliverables_on_disk(session, state)
+      if has_real:
+        wrote_deliverable = True
+      else:
+        urgency = "FINAL BUILD DEADLINE" if turn == late_turn else "MID-SUBTASK BUILD CHECKPOINT"
+        messages.append({
+            "role": "user",
+            "content": (
+                f"{urgency} (turn {turn}/{max_turns}): ZERO real deliverables have "
+                "been authored on disk yet (any starter stub is still unchanged)!\n"
+                f"{live_probe}\n\n"
+                "STOP writing exploratory `/tmp/` analysis scripts IMMEDIATELY. "
+                "Save your verified facts/coordinates to `/tmp/ple_work_notes.md`, "
+                "then write and execute the ACTUAL deliverable builder right now so "
+                "you have remaining turns to verify and refine the real outputs."
+            ),
+        })
 
     try:
       reply = await llm.complete(
@@ -654,8 +679,10 @@ async def _run_fresh_executor(
       await session.log(
           f"exec r{round_num} t{turn+1}: {call['name']} {call['arguments'][:160]}"
       )
-      if call["name"] in ("write_file", "edit_file"):
-        wrote_any = True
+      if call["name"] in ("write_file", "edit_file") and isinstance(args, dict):
+        target_p = str(args.get("path") or "")
+        if target_p and not target_p.startswith("/tmp/"):
+          wrote_deliverable = True
       if isinstance(args, dict):
         result_text, img_blocks = await router.execute(
             call["name"], args, read_only=False
@@ -935,6 +962,7 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
     )
     state.regime = triage.regime
     state.regime_rationale = triage.regime_rationale
+    state.initial_output_hashes = dict(triage.manifest_json.get("output_initial_hashes") or {})
     state.save()
 
     router = ToolRouter(
