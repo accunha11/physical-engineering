@@ -138,7 +138,7 @@ Your tools act inside the task container (`workdir`: {workdir}).{mcp_note}
 Engineering Execution Discipline:
 1. BUILD-FIRST, AUDIT-SECOND WORKFLOW (NEVER TIME OUT WITHOUT DELIVERABLES): Spend at most 15-20 turns extracting governing specs, schedules, drawings, and project rules into `/tmp/ple_work_notes.md`, THEN immediately write and run your modular Python builder script so a complete, non-empty, parseable set of ALL required deliverables exists on disk by mid-round! Do NOT spend 40+ turns reading every page of long reference standards before writing code — target the specific governing clauses/tables first, build a working solution, and use remaining turns + Repair Rounds to close any remaining gaps.
 2. TIER-0 CONSTRAINT REGISTER COMPLETENESS: On ANY task requiring a `constraint_register` (`.csv` or `.xlsx`), omitting a constraint row forfeits grading credit EVEN IF the physical design passes it — systematically list every governing quantitative limit, code clause, siting/clearance/envelope rule, conflict resolution, and design-basis parameter from the project manifest with exact source citations!
-3. DETERMINISTIC PARAMETRIC OPTIMIZATION (NEVER GUESS ONE DESIGN): On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum!
+3. DETERMINISTIC PARAMETRIC OPTIMIZATION & FAST PACKAGING: On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum. Save solved numerical results to `/tmp/solved_results.json` FIRST so formatting/packaging scripts run in <1s without re-running long simulations!
 4. ANTI-ANALYSIS-PARALYSIS ON RASTER DRAWINGS: Use `read_document` to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly. For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet and save all extracted coordinates/notes into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc numpy/PIL pixel-detector scripts in `/tmp/` without building and verifying an end-to-end deliverable first!
 4. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
 5. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
@@ -1051,6 +1051,58 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
             state, last_executor_summary, llm.usage.summary()
         )
 
+      # 2a-bis. Deterministic Packaging-Rescue Micro-Pass (max 6 turns):
+      # If any registered deliverable is STILL missing after Executor finished while
+      # /tmp/*.py builder scripts exist, run a tiny build-only rescue pass so we NEVER
+      # lose an entire task to a 1-line KeyError right before writing submission.zip!
+      post_probe, post_data, any_deliverable_exists = await _probe_deliverables_on_disk(session, state)
+      missing_paths = [
+          d["path"]
+          for d in (post_data.get("deliverables") or [])
+          if not d.get("exists") or d.get("is_stub")
+      ]
+      has_tmp_scripts = bool(post_data.get("tmp_scripts"))
+      if (
+          missing_paths
+          and has_tmp_scripts
+          and not trivial
+          and (session.time_left() is None or session.time_left() > finalize_sec + 60)
+          and (llm.hard_max_usd <= 0 or llm.usage.estimated_usd < llm.hard_max_usd - 0.15)
+      ):
+        await session.log(
+            f"mea r{round_num}: packaging-rescue micro-pass ({len(missing_paths)} missing deliverables, "
+            f"{len(post_data.get('tmp_scripts') or [])} /tmp scripts)"
+        )
+        rescue_contract = {
+            "goal": (
+                "PACKAGING RESCUE: Your Python builder scripts ALREADY exist in `/tmp/`, "
+                f"but {len(missing_paths)} required deliverable(s) are still missing or unchanged stubs on disk: "
+                + ", ".join(missing_paths[:10])
+                + ". DO NOT re-read reference PDFs or re-run long explorations. Immediately inspect/fix any "
+                "error in your `/tmp/` builder script and RUN it now so EVERY required deliverable and any "
+                "`.zip` archive exists and is non-empty on disk!"
+            ),
+            "subtask_type": "repair",
+            "target_deliverables": missing_paths,
+            "acceptance_criteria": [f"Create and verify non-empty `{p}` on disk." for p in missing_paths[:10]],
+        }
+        rescue_summary = await _run_fresh_executor(
+            session,
+            llm,
+            router,
+            state,
+            triage,
+            rescue_contract,
+            post_probe,
+            post_data,
+            round_num,
+            max_turns=8,
+            reserve_sec=finalize_sec,
+        )
+        if rescue_summary:
+          last_executor_summary = rescue_summary
+        post_probe, post_data, any_deliverable_exists = await _probe_deliverables_on_disk(session, state)
+
       # Check watchdog before Blind Audit
       left = session.time_left()
       if left is not None and left <= finalize_sec:
@@ -1058,7 +1110,6 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
         break
 
       # 2b. Zero-Token Disk Probe + Blind Read-Only Independent Auditor
-      post_probe, _, any_deliverable_exists = await _probe_deliverables_on_disk(session, state)
       if state.artifacts and not any_deliverable_exists and not trivial:
         # Zero-token short-circuit: do NOT burn 15 Auditor LLM calls to confirm an empty output/ dir!
         await session.log(f"mea r{round_num}: disk probe found 0 deliverable files -> skipping LLM audit, forcing immediate build")
