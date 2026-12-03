@@ -136,9 +136,10 @@ EXECUTOR_SYSTEM = """You are a licensed-PE-grade physical-engineering Executor w
 Your tools act inside the task container (`workdir`: {workdir}).{mcp_note}
 
 Engineering Execution Discipline:
-1. EXHAUSTIVE CORPUS COVERAGE & TIER-0 CONSTRAINT REGISTER: Inspect EVERY project file listed in the Step-0 Project Manifest (admin, owner BOD, criteria PDFs, specs, memos, letters, drawings, schedules, vendor datasheets, procurement/price books, and MCP communications). Never skip a memo, addendum, drawing note, or trailing PDF section — hidden constraints and exceptions live there! On ANY task that requires a `constraint_register` (`.csv` or `.xlsx`), omitting a constraint row forfeits grading credit EVEN IF the physical design passes it — log EVERY quantitative limit, code clause, siting/clearance/envelope rule, conflict resolution, and design-basis parameter from EVERY project file with exact source citations!
-2. DETERMINISTIC PARAMETRIC OPTIMIZATION (NEVER GUESS ONE DESIGN): On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that systematically enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum!
-3. ANTI-ANALYSIS-PARALYSIS ON RASTER DRAWINGS: Use `read_document` to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly. For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet and save all extracted coordinates/notes into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc numpy/PIL pixel-detector scripts in `/tmp/` without building and verifying an end-to-end deliverable first!
+1. BUILD-FIRST, AUDIT-SECOND WORKFLOW (NEVER TIME OUT WITHOUT DELIVERABLES): Spend at most 15-20 turns extracting governing specs, schedules, drawings, and project rules into `/tmp/ple_work_notes.md`, THEN immediately write and run your modular Python builder script so a complete, non-empty, parseable set of ALL required deliverables exists on disk by mid-round! Do NOT spend 40+ turns reading every page of long reference standards before writing code — target the specific governing clauses/tables first, build a working solution, and use remaining turns + Repair Rounds to close any remaining gaps.
+2. TIER-0 CONSTRAINT REGISTER COMPLETENESS: On ANY task requiring a `constraint_register` (`.csv` or `.xlsx`), omitting a constraint row forfeits grading credit EVEN IF the physical design passes it — systematically list every governing quantitative limit, code clause, siting/clearance/envelope rule, conflict resolution, and design-basis parameter from the project manifest with exact source citations!
+3. DETERMINISTIC PARAMETRIC OPTIMIZATION (NEVER GUESS ONE DESIGN): On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum!
+4. ANTI-ANALYSIS-PARALYSIS ON RASTER DRAWINGS: Use `read_document` to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly. For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet and save all extracted coordinates/notes into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc numpy/PIL pixel-detector scripts in `/tmp/` without building and verifying an end-to-end deliverable first!
 4. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
 5. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
    - Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
@@ -581,11 +582,16 @@ async def _run_fresh_executor(
       {"role": "user", "content": "\n".join(contract_lines)},
   ]
   tools = router.executor_tools()
+  build_only_tools = [
+      t for t in tools
+      if (t.get("function") or {}).get("name") not in ("read_document", "inspect_drawing")
+  ]
   nudges = 0
   last_summary = ""
   wrote_deliverable = False
-  mid_turn = max(6, int(max_turns * 0.45))
-  late_turn = max(mid_turn + 4, int(max_turns * 0.72))
+  build_lock_active = False
+  mid_turn = max(6, int(max_turns * 0.40))
+  lock_turn = max(mid_turn + 4, max_turns - 18)
 
   for turn in range(max_turns):
     left = session.time_left()
@@ -593,32 +599,52 @@ async def _run_fresh_executor(
       await session.log(f"executor r{round_num}: stopping for reserve ({left:.0f}s left)")
       break
 
-    # Real-deliverable checkpoint nudges (at 45% and 72% of turn budget):
-    # verify actual deliverables on disk so writing 20 `/tmp/` analysis scripts
-    # can NEVER mask an unbuilt deliverable or unchanged starter stub!
-    if max_turns >= 12 and turn in (mid_turn, late_turn) and not wrote_deliverable:
+    # Real-deliverable Build-First Phase Gate:
+    # - At 40% turns: live disk check + checkpoint nudge if zero real deliverables exist.
+    # - At final 18 turns (`lock_turn`): HARD BUILD LOCK strips `read_document` &
+    #   `inspect_drawing` until real deliverables exist on disk, preventing ERR_NO_SUBMISSION!
+    if max_turns >= 12 and not wrote_deliverable and turn in (mid_turn, lock_turn):
       live_probe, _, has_real = await _probe_deliverables_on_disk(session, state)
       if has_real:
         wrote_deliverable = True
-      else:
-        urgency = "FINAL BUILD DEADLINE" if turn == late_turn else "MID-SUBTASK BUILD CHECKPOINT"
+        build_lock_active = False
+      elif turn == mid_turn:
         messages.append({
             "role": "user",
             "content": (
-                f"{urgency} (turn {turn}/{max_turns}): ZERO real deliverables have "
-                "been authored on disk yet (any starter stub is still unchanged)!\n"
+                f"MID-SUBTASK BUILD CHECKPOINT (turn {turn}/{max_turns}): ZERO real deliverables "
+                "exist on disk yet!\n"
                 f"{live_probe}\n\n"
-                "STOP writing exploratory `/tmp/` analysis scripts IMMEDIATELY. "
-                "Save your verified facts/coordinates to `/tmp/ple_work_notes.md`, "
-                "then write and execute the ACTUAL deliverable builder right now so "
-                "you have remaining turns to verify and refine the real outputs."
+                "Save your verified facts to `/tmp/ple_work_notes.md`, then write and run your "
+                "modular Python builder script NOW to create EVERY required deliverable on disk."
+            ),
+        })
+      else:
+        build_lock_active = True
+        await session.log(f"exec r{round_num} t{turn+1}: HARD BUILD LOCK engaged (0 deliverables on disk)")
+        messages.append({
+            "role": "user",
+            "content": (
+                f"HARD BUILD LOCK ACTIVE (turn {turn}/{max_turns}, ZERO real deliverables on disk): "
+                "`read_document` and `inspect_drawing` are DISABLED until you build the required deliverables!\n"
+                f"{live_probe}\n\n"
+                "STOP reading reference files and STOP exploratory `/tmp/` scripts IMMEDIATELY. "
+                "Write `/tmp/ple_work_notes.md` and write + run your Python builder script RIGHT NOW "
+                "to create EVERY required output file (and any `.zip` archive) on disk!"
             ),
         })
 
+    if build_lock_active and not wrote_deliverable and turn > lock_turn and turn % 4 == 0:
+      _, _, has_real = await _probe_deliverables_on_disk(session, state)
+      if has_real:
+        wrote_deliverable = True
+        build_lock_active = False
+
+    active_tools = build_only_tools if (build_lock_active and not wrote_deliverable) else tools
     try:
       reply = await llm.complete(
           messages,
-          tools=tools,
+          tools=active_tools,
           tool_choice="auto",
           effort=effort,
           reserve_sec=reserve_sec,
