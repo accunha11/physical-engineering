@@ -182,7 +182,7 @@ Check every narrative deliverable (memos, dispositions, specs, responses, work p
 """
 
 PLACEHOLDER_STOP_RE = re.compile(
-    r"\b(?:next steps|placeholder|ready for iterative refinement|to be completed|todo|not yet created|still need to)\b",
+    r"\b(?:next steps|placeholder|ready for iterative refinement|to be completed|todo|not yet created|still need to|now let me|let me now|i will now|i'll now)\b",
     re.I,
 )
 
@@ -810,20 +810,28 @@ async def _run_executor(
       last_summary = text
 
     if not reply.calls:
+      # Guard against premature stops: NEVER exit with 0 deliverables on disk after a text-only turn
+      # (catches reasoning models that say "Now let me extract..." without emitting a tool call!).
+      max_nudges = 4 if (not wrote_deliverable and state.artifacts) else 2
       if (
-          nudges < 2
+          nudges < max_nudges
           and turn < max_turns - 2
-          and (not text or PLACEHOLDER_STOP_RE.search(text))
+          and (not text or not wrote_deliverable or PLACEHOLDER_STOP_RE.search(text))
       ):
         nudges += 1
-        messages.append({
-            "role": "user",
-            "content": (
-                "Do NOT stop with placeholders or 'Next Steps'. Complete every "
-                "required file, calculation, and archive member on disk right now, "
-                "verify them with python3, and only then summarize."
-            ),
-        })
+        if not wrote_deliverable and state.artifacts:
+          nudge_msg = (
+              "You replied with text without calling a tool, and ZERO required deliverables "
+              "exist on disk yet. Do NOT narrate your next step — invoke a tool (`bash` or "
+              "`write_file`) RIGHT NOW to build and verify every required deliverable on disk."
+          )
+        else:
+          nudge_msg = (
+              "Do NOT stop with placeholders, narration, or 'Next Steps'. Complete every "
+              "required file, calculation, and archive member on disk right now, "
+              "verify them with python3, and only then summarize."
+          )
+        _append_user(messages, nudge_msg)
         continue
       break
 
@@ -1253,7 +1261,9 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
 
       # 2b. Zero-Token Disk Probe + Blind Read-Only Independent Auditor (ALWAYS fresh & blind!)
       if state.artifacts and not any_deliverable_exists and not trivial:
-        await session.log(f"mea r{round_num}: disk probe found 0 deliverable files -> skipping LLM audit, forcing immediate build")
+        # Reset stuck Executor conversation so the next round gets a clean context window
+        exec_messages = None
+        await session.log(f"mea r{round_num}: disk probe found 0 deliverable files -> resetting Executor context, skipping LLM audit, forcing immediate build")
         report = {
             "overall_pass": False,
             "constraint_verdicts": [
