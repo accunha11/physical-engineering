@@ -1385,6 +1385,8 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
           and (enable_cost_opt or enable_best_of_n)
           and state.regime in ("programmatic-optimization", "hybrid")
           and has_opt_obj
+          and state.best_objective_cost is not None
+          and state.best_objective_cost > 0
           and opt_attempts < max_opt_candidates
           and round_num < max_mea_rounds
           and elapsed_min < 90.0

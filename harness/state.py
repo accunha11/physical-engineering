@@ -328,7 +328,11 @@ class ExternalState:
     self.best_verified_round = round_num
     if objective_cost is not None:
       self.best_objective_cost = objective_cost
-    if final_summary:
+    if final_summary and (
+        not self.best_final_summary
+        or objective_cost is not None
+        or len(final_summary) >= int(len(self.best_final_summary) * 0.65)
+    ):
       self.best_final_summary = final_summary
     self.save()
     return list(staged_manifest.keys())
