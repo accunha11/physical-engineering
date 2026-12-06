@@ -32,8 +32,8 @@ from harness.llm_client import clip, sanitize_utf8
 from harness.state import ExternalState
 from harness.triage import MUTATING_TOOL_RE, ManagedMCPServer
 
-DIRECT_MCP_CHARS = 24_000
-MAX_DIRECT_MCP_TOOLS = 24
+DIRECT_MCP_CHARS = 48_000
+MAX_DIRECT_MCP_TOOLS = 48
 MAX_IMAGE_BYTES = 1_500_000  # keep multimodal payloads compact & safe from HTTP 400
 
 

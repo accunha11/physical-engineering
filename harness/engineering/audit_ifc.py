@@ -202,11 +202,21 @@ def audit_ifc_file(
           "max_xyz_m": [max(b[3] for b in all_boxes), max(b[4] for b in all_boxes), max(b[5] for b in all_boxes)],
       }
 
+    has_geom = len(geom_elements) > 0
+    geom_warning = (
+        "CRITICAL: IFC contains IfcProduct entities but ZERO tessellated 3D geometry! "
+        "Add real solid representations (IfcExtrudedAreaSolid / ifcopenshell.api.geometry) with valid IfcGeometricRepresentationContext."
+        if len(products) > 0 and not has_geom
+        else None
+    )
+
     return {
         "ok": True,
         "schema": schema,
         "total_products": len(products),
         "tessellated_elements": len(geom_elements),
+        "has_geometry": has_geom,
+        "geometry_warning": geom_warning,
         "tessellation_failures": tess_failures,
         "entity_counts": dict(type_counts.most_common(25)),
         "model_bbox_m": model_bbox,
@@ -220,7 +230,7 @@ def audit_ifc_file(
             "rel_connects_ports": port_conns,
             "rel_connects_elements": elem_conns,
         },
-        "hard_clash_free": len(clashes) == 0,
+        "hard_clash_free": has_geom and len(clashes) == 0,
     }
   except Exception as exc:
     return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

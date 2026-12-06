@@ -137,32 +137,36 @@ Your tools act inside the task container (`workdir`: {workdir}).{mcp_note}
 
 Engineering Execution Discipline:
 1. BUILD-FIRST, AUDIT-SECOND WORKFLOW (NEVER TIME OUT WITHOUT DELIVERABLES): Spend at most 15-20 turns extracting governing specs, schedules, drawings, and project rules into `/tmp/ple_work_notes.md`, THEN immediately write and run your modular Python builder script so a complete, non-empty, parseable set of ALL required deliverables exists on disk by mid-round! Do NOT spend 40+ turns reading every page of long reference standards before writing code — target the specific governing clauses/tables first, build a working solution, and use remaining turns + Repair Rounds to close any remaining gaps.
-2. TIER-0 CONSTRAINT REGISTER COMPLETENESS: On ANY task requiring a `constraint_register` (`.csv` or `.xlsx`), omitting a constraint row forfeits grading credit EVEN IF the physical design passes it — systematically list every governing quantitative limit, code clause, siting/clearance/envelope rule, conflict resolution, and design-basis parameter from the project manifest with exact source citations!
-3. DETERMINISTIC PARAMETRIC OPTIMIZATION & FAST PACKAGING: On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum. Save solved numerical results to `/tmp/solved_results.json` FIRST so formatting/packaging scripts run in <1s without re-running long simulations!
-4. ANTI-ANALYSIS-PARALYSIS ON RASTER DRAWINGS: Use `read_document` to inspect PDFs, DOCX, XLSX, DXF, and ZIP files cleanly. For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet and save all extracted coordinates/notes into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc numpy/PIL pixel-detector scripts in `/tmp/` without building and verifying an end-to-end deliverable first!
-4. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic engineering tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
-5. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
+2. DUAL RECALL + PRECISION CONSTRAINT REGISTER GATE: On ANY task requiring a `constraint_register` (`.csv` or `.xlsx`):
+   - **High Recall:** Systematically capture every governing quantitative limit, code clause, siting/clearance/envelope rule, and conflict resolution from the project corpus with exact source filename/section citations (omitting a governing hard constraint forfeits credit even if the design passes it).
+   - **Strict Precision (target 1.00; precision < 0.60 VOIDS THE ENTIRE REGISTER!):** EVERY SINGLE ROW must trace directly to a real, verifiable requirement in a project file with exact schema columns/IDs. NEVER pad the register with vague prose, generic boilerplate, ungrounded guesses, or duplicate rows!
+3. EXACT SCHEMA & FORMAT COMPLIANCE (ZERO UNFORCED PARSE FAILURES): Before writing any `.json`, `.csv`, `.xlsx`, `.dxf`, `.ifc`, or `.zip` deliverable, re-read EVERY schema requirement, exact filename, exact JSON key name, exact CSV header, and exact archive layout from the task prompt and any starter/template files. Run a self-check script confirming valid JSON/CSV/ZIP parsing, zero NaN/Inf/null values, zero Excel formula errors (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#N/A`), and 100% key/header agreement.
+4. DETERMINISTIC PARAMETRIC OPTIMIZATION & FAST PACKAGING: On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum. Save solved numerical results to `/tmp/solved_results.json` FIRST so formatting/packaging scripts run in <1s without re-running long simulations!
+5. REAL 3D IFC4 GEOMETRY & RASTER BLUEPRINTS:
+   - Whenever authoring an `.ifc` model (or Python script that generates `.ifc`), ALWAYS create genuine 3D solid geometry (`IfcExtrudedAreaSolid` / `ifcopenshell.api.geometry` with valid `IfcGeometricRepresentationContext` and `IfcAxis2Placement3D`) — NEVER emit metadata-only IFC entities with zero geometry! Run `audit_ifc` immediately after generating any `.ifc` and verify `tessellated_elements > 0`, `schema_error_count == 0`, and `clash_count == 0`.
+   - For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet (plus targeted `mode='crop'` on critical callouts) and save extracted coordinates into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc pixel scripts without producing an end-to-end deliverable first!
+6. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
+7. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
    - Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
    - Ensure 100% numerical agreement across ALL deliverables (schedules, workbooks, CAD/IFC models, cost ledgers, and narrative summaries — recompute every total from raw schedule rows + unit price tables).
-   - In every narrative deliverable (e.g., `design_basis.md`, memos, reports, constraint registers), explicitly state and cite EVERY governing code/standard, precedence order, boundary condition, assumption, exception, and numerical basis with exact source filename and section/page.
-6. Produce real binary/office files (`.xlsx`, `.docx`, `.pdf`, `.dxf`, `.ifc`, `.zip`) via Python libraries. Whenever the task expects a `.zip` deliverable (e.g., `output/submission.zip`), build the `.zip` archive and inspect it with `read_document` to verify EVERY required member is present and non-empty.
-7. For MCP workplace tasks (mail, chat, calendar, tracker), execute EVERY required closeout/reply/work-package action via `mcp_call` in addition to writing files.
-8. Only stop without calling a tool once EVERY deliverable file (and `.zip` archive if required) exists on disk, is non-empty, and has been verified."""
+   - In every narrative deliverable (e.g., `design_basis.md`, memos, reports), explicitly state and cite EVERY governing code/standard, precedence order, boundary condition, assumption, exception, and numerical basis with exact source filename and section/page.
+8. For MCP workplace tasks (mail, chat, calendar, tracker), execute EVERY required closeout/reply/work-package action via MCP tools in addition to writing files.
+9. Only stop without calling a tool once EVERY deliverable file (and `.zip` archive if required) exists on disk, is non-empty, passes structural/schema validation, and has been verified."""
 
 AUDITOR_SYSTEM = """You are a Blind, Read-Only Independent Physical-Engineering Auditor (licensed PE reviewer).
 You have ZERO write permissions and ZERO visibility into the Executor's internal reasoning. Trust NOTHING except physical files on disk and independent recomputation.
 
 Your Mandatory Audit Protocol (be thorough AND efficient — consolidate checks into 1-2 comprehensive `verify_python` scripts so you finish well before the turn limit!):
-1. Review the deterministic Disk Probe first, then physically inspect EVERY required deliverable path (and every member inside any `.zip` archive) using `read_document`, `read_file`, and `verify_python`. Do NOT call `read_file` on large binary input files — use `read_document` with specific `pages`, `sheet`, or `zip_member` arguments.
+1. Review the deterministic Disk Probe & Structural Validator output first, then physically inspect EVERY required deliverable path (and every member inside any `.zip` archive) using `read_document`, `read_file`, and `verify_python`. Do NOT call `read_file` on large binary input files — use `read_document` with specific `pages`, `sheet`, or `zip_member` arguments.
 2. Check for disqualifying defects immediately:
-   - Missing deliverable files, missing archive members, wrong filenames/paths, or unreadable/corrupt `.xlsx`/`.docx`/`.pdf`/`.ifc`/`.dxf`/`.zip`.
+   - Missing deliverable files, missing archive members, wrong filenames/paths, unreadable/corrupt `.xlsx`/`.docx`/`.pdf`/`.ifc`/`.dxf`/`.zip`, or ANY `STRUCTURAL_DEFECT` flagged by the Disk Probe (missing required JSON keys, wrong CSV headers, NaN/Inf values, Excel `#REF!`/`#DIV/0!`/`#VALUE!`/`#NAME?`/`#N/A` formula errors, Python syntax errors, or 0-geometry IFC files).
    - Placeholder text (`placeholder`, `TODO`, `TBD`, `N/A` where data is required, empty/header-only spreadsheets, zeroed-out schedules).
 3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`):
-   a) **Unread-Document & Tier-0 Constraint Register Completeness Audit:** Check EVERY file in the Step-0 Project Manifest — did the deliverables AND any required `constraint_register` (`.csv`/`.xlsx`) capture EVERY hard & soft rule from EVERY spec, owner BOD, memo, letter, drawing note, vendor sheet, and procurement book? Missing a constraint row forfeits passing design credit — FAIL `overall_pass` if ANY governing project constraint or source document is missing or inaccurate in the register!
-   b) **Package-Level / Global Constraints:** Explicitly verify every cross-item/system-wide rule (standardization limits, distinct-size caps, shared duct-bank/tray/manifold limits, total equipment/port coverage). ONE failed package-level constraint fails ALL items!
+   a) **Dual Recall + Precision Constraint Register Audit:** Check EVERY file in the Step-0 Project Manifest — did the deliverables AND any required `constraint_register` (`.csv`/`.xlsx`) capture EVERY governing hard/soft rule from EVERY spec, BOD, memo, drawing note, and vendor sheet (Recall), **AND** is EVERY single register row genuinely grounded in a real corpus citation with exact schema formatting and zero ungrounded padding/boilerplate/duplicates (Precision — remember precision < 0.60 voids the entire register!)? FAIL `overall_pass` if either recall OR precision is defective!
+   b) **Package-Level / Global Constraints & Exact Schema Keys:** Explicitly verify every cross-item/system-wide rule (standardization limits, distinct-size caps, shared duct-bank/tray/manifold limits, total equipment/port coverage) AND verify every required JSON key, CSV column name, and file path specified in the prompt!
    c) **Zero-Tolerance Cross-File Reconciliation (ANTI-RUBBER-STAMP RULE):** NEVER copy `objective_cost`, totals, or compliance claims from the Executor's workbook/report. ALWAYS recompute costs, loads, capacities, margins, and row-by-row matches directly from the raw deliverable schedule + raw project price-book/spec tables inside `verify_python` (cross-checking SI & Imperial units). FAIL `overall_pass` if ANY recomputed total disagrees by >0.5% or ANY row/constraint fails!
    d) **Narrative / Design-Basis Completeness:** Verify that every governing code, precedence rule, boundary condition, assumption, exception, and basis value required by the brief is explicitly stated and cited in the narrative deliverable(s).
-4. For IFC/BIM models: run `audit_ifc` and fail ANY hard clash, clearance violation, schema error, or unserved row/port.
+4. For IFC/BIM models: run `audit_ifc` and FAIL if `tessellated_elements == 0`, `schema_error_count > 0`, `clash_count > 0`, or any required row/port/space is unserved.
 5. For cost-minimization / sizing tasks: extract and report the exact verified numeric `objective_cost` so the Manager can compare candidates.
 {pe_rubric_section}
 6. You MUST conclude by calling `submit_audit_report` with exact, evidence-backed verdicts for every constraint ID and every registered deliverable path (do NOT add input `project/` files to `artifact_checks`), plus exact `failure_coordinates` for any failure."""
@@ -219,25 +223,96 @@ def _is_trivial_task(session: taskbridge.Session, triage: TriageResult) -> bool:
 async def _probe_deliverables_on_disk(
     session: taskbridge.Session, state: ExternalState
 ) -> tuple[str, dict[str, Any], bool]:
-  """Zero-token deterministic disk check of every registered deliverable path (incl. starter-stub detection)."""
+  """Zero-token deterministic disk, schema, formula, syntax, and geometry validator."""
   paths = list(state.artifacts.keys())
   init_hashes = state.initial_output_hashes
   probe_code = f"""
-import hashlib, json, os, pathlib, re, zipfile
+import ast, csv, hashlib, io, json, os, pathlib, re, zipfile
 paths = {json.dumps(paths)}
 init_hashes = {json.dumps(init_hashes)}
 out = []
+structural_defects = []
 ph_re = re.compile(r"\\b(?:placeholder|TODO|TBD|insert here|dummy)\\b", re.I)
 stub_re = re.compile(r"stub was never replaced|no model was authored|raise NotImplementedError", re.I)
+xlsx_err_tokens = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!")
+
+def inspect_bytes(label, raw, ext):
+    info = {{}}
+    if ext == ".json":
+        try:
+            obj = json.loads(raw.decode("utf-8", errors="replace"))
+            if isinstance(obj, dict):
+                info["json_keys"] = list(obj.keys())[:30]
+            elif isinstance(obj, list):
+                info["json_len"] = len(obj)
+        except Exception as e:
+            info["json_error"] = str(e)[:180]
+            structural_defects.append(f"JSON_ERROR in {{label}}: {{e}}")
+    elif ext == ".csv":
+        try:
+            txt = raw.decode("utf-8", errors="replace")
+            rows = list(csv.reader(io.StringIO(txt)))
+            info["csv_rows"] = max(0, len(rows) - 1)
+            if rows:
+                info["csv_headers"] = rows[0][:25]
+            bad_vals = sum(1 for r in rows[1:] for c in r if c.strip().lower() in ("nan", "inf", "-inf", "none"))
+            if bad_vals:
+                info["csv_bad_vals"] = bad_vals
+                structural_defects.append(f"CSV_NAN_INF in {{label}}: {{bad_vals}} invalid cell(s)")
+            if len(rows) <= 1:
+                structural_defects.append(f"CSV_EMPTY in {{label}}: header-only or empty CSV")
+        except Exception as e:
+            info["csv_error"] = str(e)[:180]
+            structural_defects.append(f"CSV_ERROR in {{label}}: {{e}}")
+    elif ext == ".py":
+        try:
+            ast.parse(raw.decode("utf-8", errors="replace"))
+            info["py_syntax_ok"] = True
+        except SyntaxError as e:
+            info["py_syntax_error"] = f"line {{e.lineno}}: {{e.msg}}"
+            structural_defects.append(f"PY_SYNTAX_ERROR in {{label}}: line {{e.lineno}} {{e.msg}}")
+    elif ext == ".ifc":
+        txt = raw.decode("utf-8", errors="replace")
+        has_shape = "IFCSHAPEREPRESENTATION" in txt.upper()
+        n_ent = txt.count("=IFC") + txt.count("= IFC")
+        info["ifc_entities_approx"] = n_ent
+        info["ifc_has_shape_rep"] = has_shape
+        if n_ent > 0 and not has_shape:
+            structural_defects.append(f"IFC_ZERO_GEOMETRY in {{label}}: {{n_ent}} entities but ZERO IfcShapeRepresentation!")
+    elif ext in (".xlsx", ".xlsm"):
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw), data_only=True, read_only=True)
+            info["xlsx_sheets"] = wb.sheetnames[:15]
+            err_hits = []
+            for sname in wb.sheetnames[:15]:
+                ws = wb[sname]
+                for r_idx, row in enumerate(ws.iter_rows(max_row=400, values_only=True), 1):
+                    for c_idx, val in enumerate(row[:40], 1):
+                        if isinstance(val, str) and any(tok in val for tok in xlsx_err_tokens):
+                            err_hits.append(f"{{sname}}!R{{r_idx}}C{{c_idx}}={{val[:24]}}")
+                            if len(err_hits) >= 8:
+                                break
+                    if len(err_hits) >= 8:
+                        break
+            wb.close()
+            if err_hits:
+                info["xlsx_formula_errors"] = err_hits
+                structural_defects.append(f"XLSX_FORMULA_ERROR in {{label}}: {{', '.join(err_hits[:5])}}")
+        except Exception as e:
+            info["xlsx_error"] = str(e)[:180]
+    return info
+
 for p in paths:
     pp = pathlib.Path(p)
     item = {{"path": p, "exists": pp.exists() and pp.is_file(), "size": 0, "is_stub": False}}
     if item["exists"]:
         sz = pp.stat().st_size
         item["size"] = sz
-        if sz < 1_000_000 and p in init_hashes:
+        raw_bytes = pp.read_bytes() if sz < 12_000_000 else b""
+        if sz < 1_000_000 and p in init_hashes and raw_bytes:
             try:
-                if hashlib.sha256(pp.read_bytes()).hexdigest() == init_hashes[p]:
+                if hashlib.sha256(raw_bytes).hexdigest() == init_hashes[p]:
                     item["is_stub"] = True
             except Exception:
                 pass
@@ -245,16 +320,32 @@ for p in paths:
         if ext == ".zip":
             try:
                 with zipfile.ZipFile(pp) as zf:
-                    item["zip_members"] = [{{"name": i.filename, "size": i.file_size}} for i in zf.infolist() if not i.is_dir()]
+                    members = []
+                    for zi in zf.infolist():
+                        if zi.is_dir():
+                            continue
+                        m_entry = {{"name": zi.filename, "size": zi.file_size}}
+                        mext = pathlib.Path(zi.filename).suffix.lower()
+                        if mext in (".json", ".csv", ".py", ".ifc", ".xlsx", ".xlsm") and zi.file_size < 8_000_000:
+                            try:
+                                m_entry.update(inspect_bytes(f"{{p}}::{{zi.filename}}", zf.read(zi.filename), mext))
+                            except Exception:
+                                pass
+                        members.append(m_entry)
+                    item["zip_members"] = members
             except Exception as e:
                 item["zip_error"] = str(e)
-        elif ext in (".md", ".txt", ".csv", ".json", ".py", ".yaml", ".yml"):
-            txt = pp.read_text(encoding="utf-8", errors="replace")[:40000]
-            if sz < 4096 and stub_re.search(txt):
-                item["is_stub"] = True
-            hits = ph_re.findall(txt)
-            if hits:
-                item["placeholder_hits"] = len(hits)
+                structural_defects.append(f"ZIP_CORRUPT in {{p}}: {{e}}")
+        elif raw_bytes:
+            if ext in (".json", ".csv", ".py", ".ifc", ".xlsx", ".xlsm"):
+                item.update(inspect_bytes(p, raw_bytes, ext))
+            if ext in (".md", ".txt", ".csv", ".json", ".py", ".yaml", ".yml"):
+                txt = raw_bytes.decode("utf-8", errors="replace")[:40000]
+                if sz < 4096 and stub_re.search(txt):
+                    item["is_stub"] = True
+                hits = ph_re.findall(txt)
+                if hits:
+                    item["placeholder_hits"] = len(hits)
     out.append(item)
 work_notes = pathlib.Path("/tmp/ple_work_notes.md")
 notes_text = ""
@@ -263,6 +354,7 @@ if work_notes.exists():
 scripts = sorted(str(p) for p in pathlib.Path("/tmp").glob("*.py"))[:15]
 print(json.dumps({{
     "deliverables": out,
+    "structural_defects": structural_defects[:20],
     "work_notes_exists": work_notes.exists(),
     "work_notes_bytes": work_notes.stat().st_size if work_notes.exists() else 0,
     "work_notes_text": notes_text,
@@ -270,17 +362,15 @@ print(json.dumps({{
 }}))
 """.strip()
   try:
-    res = await session.exec(f"python3 - <<'PLE_PROBE_EOF'\n{probe_code}\nPLE_PROBE_EOF", timeout_sec=30)
+    res = await session.exec(f"python3 - <<'PLE_PROBE_EOF'\n{probe_code}\nPLE_PROBE_EOF", timeout_sec=45)
     raw = sanitize_utf8(res.get("output") or "").strip()
     start = raw.find("{")
     data = json.loads(raw[start:]) if start >= 0 else {}
   except Exception as exc:
     return f"Disk probe error: {exc}", {}, False
 
-  lines = ["### Deterministic Deliverable Disk Probe (Ground Truth)"]
+  lines = ["### Deterministic Deliverable Disk Probe & Structural Validator (Ground Truth)"]
   any_exists = False
-  # Index members inside any existing zip archives so archive-only deliverables
-  # are recognized as PRESENT INSIDE <zip> rather than falsely flagged MISSING.
   zip_member_index: dict[str, tuple[str, int]] = {}
   for item in data.get("deliverables") or []:
     if "zip_members" in item:
@@ -320,13 +410,36 @@ print(json.dumps({{
       status_str = f"EXISTS ({size:,} bytes)" if exists else "MISSING"
     extra = ""
     if "zip_members" in item:
-      members = ", ".join(f"{m['name']} ({m['size']:,}B)" for m in item["zip_members"][:15])
-      extra = f" | zip_members=[{members}]"
+      m_parts = []
+      for m in item["zip_members"][:15]:
+        ms = f"{m['name']} ({m['size']:,}B"
+        if "json_keys" in m:
+          ms += f", keys={m['json_keys'][:12]}"
+        elif "csv_rows" in m:
+          ms += f", rows={m['csv_rows']}, cols={m.get('csv_headers', [])[:8]}"
+        elif "xlsx_sheets" in m:
+          ms += f", sheets={m['xlsx_sheets'][:6]}"
+        ms += ")"
+        m_parts.append(ms)
+      extra = f" | zip_members=[{'; '.join(m_parts)}]"
+    if "json_keys" in item:
+      extra += f" | json_keys={item['json_keys'][:16]}"
+    if "csv_rows" in item:
+      extra += f" | csv_rows={item['csv_rows']} headers={item.get('csv_headers', [])[:10]}"
+    if "xlsx_sheets" in item:
+      extra += f" | xlsx_sheets={item['xlsx_sheets'][:8]}"
+    if "ifc_entities_approx" in item:
+      extra += f" | ifc_entities~{item['ifc_entities_approx']} has_shape_rep={item.get('ifc_has_shape_rep')}"
     if "zip_error" in item:
       extra += f" | ZIP_CORRUPT={item['zip_error']}"
     if item.get("placeholder_hits"):
       extra += f" | WARNING: {item['placeholder_hits']} placeholder/TODO hit(s)"
     lines.append(f"- `{p}`: {status_str}{extra}")
+  defects = data.get("structural_defects") or []
+  if defects:
+    lines.append("\n**AUTOMATIC STRUCTURAL DEFECTS DETECTED (MUST FIX BEFORE PASSING):**")
+    for df in defects:
+      lines.append(f"- STRUCTURAL_DEFECT: {df}")
   if data.get("tmp_scripts"):
     lines.append("- Existing builder scripts in `/tmp`: " + ", ".join(data["tmp_scripts"]))
   if data.get("work_notes_exists"):
@@ -388,7 +501,7 @@ async def _run_manager_plan(
         messages,
         tools=[TOOL_REGISTER_PLAN],
         tool_choice="auto",
-        effort="medium",
+        effort="low",
         reserve_sec=reserve_sec,
         max_output=8192,
     )
@@ -474,7 +587,7 @@ async def _run_manager_next_subtask(
       messages,
       tools=[TOOL_DISPATCH_SUBTASK],
       tool_choice="auto",
-      effort="medium",
+      effort="low",
       reserve_sec=reserve_sec,
       max_output=4096,
   )
@@ -500,7 +613,20 @@ async def _run_manager_next_subtask(
   }
 
 
-async def _run_fresh_executor(
+def _append_user(messages: list[dict[str, Any]], text: str) -> None:
+  """Appends user text safely, merging if the previous turn is already `role=user`."""
+  clean = sanitize_utf8(text)
+  if messages and messages[-1].get("role") == "user":
+    prev = messages[-1].get("content")
+    if isinstance(prev, list):
+      prev.append({"type": "text", "text": clean})
+    else:
+      messages[-1]["content"] = f"{prev or ''}\n\n{clean}".strip()
+  else:
+    messages.append({"role": "user", "content": clean})
+
+
+async def _run_executor(
     session: taskbridge.Session,
     llm: LLMClient,
     router: ToolRouter,
@@ -513,22 +639,18 @@ async def _run_fresh_executor(
     *,
     max_turns: int,
     reserve_sec: float,
-) -> str:
-  """Runs a Fresh-Context Bounded Executor; raw trajectory is discarded afterward."""
+    exec_messages: list[dict[str, Any]] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+  """Runs the Bounded Executor with persistent cache-preserving memory across repair rounds.
+
+  When `exec_messages` is supplied (Repair Round or Packaging-Rescue), appends the
+  Auditor's exact failure coordinates onto the existing Executor conversation so the
+  model keeps full file comprehension and 92%+ prompt-cache reuse. When `exec_messages`
+  is None (Round 1 or Best-of-N `cost_optimization`), starts a fresh context window.
+  """
   subtask_type = str(subtask.get("subtask_type") or "design")
-  # Pillar 4: per-call reasoning-effort tiering (medium for extraction, high for design/repair/opt)
   effort = "medium" if subtask_type == "extraction" else "high"
 
-  # Immutable prefix: [0] static system prompt, [1] task brief + Step-0 Manifest + MCP Digest
-  prefix_user = (
-      f"## Task Instruction\n{session.instruction}\n\n"
-      f"## Step-0 Project Manifest\n{triage.manifest_text}\n"
-  )
-  if triage.mcp_digest_text:
-    prefix_user += f"\n## Step-0 MCP Communications Digest\n{triage.mcp_digest_text}\n"
-
-  # Deterministically inject ALL unmet constraints, missing deliverables, and Auditor failure coordinates
-  # so a terse Manager goal (e.g. "repair") NEVER loses context across fresh rounds!
   unmet = state.unmet_hard_constraints()
   last_gaps = state.audit_history[-1].get("critical_gaps", []) if state.audit_history else []
   contract_lines = [
@@ -555,32 +677,49 @@ async def _run_fresh_executor(
       contract_lines.append(str(subtask["failure_focus"]))
     for g in last_gaps[:12]:
       contract_lines.append(f"- {g}")
-  notes_text = str(probe_data.get("work_notes_text") or "").strip()
-  if notes_text:
-    contract_lines.append(
-        "\n## Extracted Engineering Work Notes Already Saved in `/tmp/ple_work_notes.md`\n"
-        "Use these verified notes directly — DO NOT waste turns re-reading files that are already extracted below!\n\n"
-        + notes_text[:16000]
-    )
-  contract_lines.append(
-      "\nExecute this contract completely with zero placeholders. Write modular Python "
-      "builder scripts under `/tmp/` (use `write_file` with `append=true` if a script "
-      "is large — never emit giant single-call JSON blobs), execute them to produce "
-      "EVERY required deliverable AND any required `.zip` archive on disk, and verify "
-      "them via `read_document` before finishing."
-  )
 
-  messages: list[dict[str, Any]] = [
-      {
-          "role": "system",
-          "content": EXECUTOR_SYSTEM.format(
-              workdir=session.workdir,
-              mcp_note=router.mcp_prompt_note(),
-          ),
-      },
-      {"role": "user", "content": prefix_user},
-      {"role": "user", "content": "\n".join(contract_lines)},
-  ]
+  if exec_messages is None:
+    prefix_user = (
+        f"## Task Instruction\n{session.instruction}\n\n"
+        f"## Step-0 Project Manifest\n{triage.manifest_text}\n"
+    )
+    if triage.mcp_digest_text:
+      prefix_user += f"\n## Step-0 MCP Communications Digest\n{triage.mcp_digest_text}\n"
+    notes_text = str(probe_data.get("work_notes_text") or "").strip()
+    if notes_text:
+      contract_lines.append(
+          "\n## Extracted Engineering Work Notes Already Saved in `/tmp/ple_work_notes.md`\n"
+          "Use these verified notes directly — DO NOT waste turns re-reading files that are already extracted below!\n\n"
+          + notes_text[:16000]
+      )
+    contract_lines.append(
+        "\nExecute this contract completely with zero placeholders. Write modular Python "
+        "builder scripts under `/tmp/` (use `write_file` with `append=true` if a script "
+        "is large — never emit giant single-call JSON blobs), execute them to produce "
+        "EVERY required deliverable AND any required `.zip` archive on disk, and verify "
+        "them via `read_document` before finishing."
+    )
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": EXECUTOR_SYSTEM.format(
+                workdir=session.workdir,
+                mcp_note=router.mcp_prompt_note(),
+            ),
+        },
+        {"role": "user", "content": prefix_user},
+        {"role": "user", "content": "\n".join(contract_lines)},
+    ]
+  else:
+    messages = exec_messages
+    contract_lines.append(
+        "\nAn independent Blind Auditor reviewed your deliverables on disk and found the "
+        "exact gaps above. Fix EVERY structural defect, missing schema key, calculation "
+        "discrepancy, and constraint gap directly in place (re-running your builder script "
+        "and updating any `.zip` archive), verify the fixed files, then reply with your updated summary."
+    )
+    _append_user(messages, "\n".join(contract_lines))
+
   tools = router.executor_tools()
   build_only_tools = [
       t for t in tools
@@ -588,7 +727,10 @@ async def _run_fresh_executor(
   ]
   nudges = 0
   last_summary = ""
-  wrote_deliverable = False
+  wrote_deliverable = any(
+      d.get("exists") and not d.get("is_stub")
+      for d in (probe_data.get("deliverables") or [])
+  )
   build_lock_active = False
   mid_turn = max(6, int(max_turns * 0.40))
   lock_turn = max(mid_turn + 4, max_turns - 18)
@@ -599,10 +741,6 @@ async def _run_fresh_executor(
       await session.log(f"executor r{round_num}: stopping for reserve ({left:.0f}s left)")
       break
 
-    # Real-deliverable Build-First Phase Gate:
-    # - At 40% turns: live disk check + checkpoint nudge if zero real deliverables exist.
-    # - At final 18 turns (`lock_turn`): HARD BUILD LOCK strips `read_document` &
-    #   `inspect_drawing` until real deliverables exist on disk, preventing ERR_NO_SUBMISSION!
     if max_turns >= 12 and not wrote_deliverable and turn in (mid_turn, lock_turn):
       live_probe, _, has_real = await _probe_deliverables_on_disk(session, state)
       if has_real:
@@ -652,8 +790,6 @@ async def _run_fresh_executor(
     except OutOfTime:
       break
 
-    # Guard against truncated tool calls when hitting max_output: NEVER append
-    # a broken/truncated tool_call turn to history (prevents Vertex/GLM 400s!).
     if reply.calls and reply.finish == "length":
       bad_trunc = any(isinstance(parse_arguments(dict(c)), str) for c in reply.calls.values())
       if bad_trunc:
@@ -674,7 +810,6 @@ async def _run_fresh_executor(
       last_summary = text
 
     if not reply.calls:
-      # Guard against premature baseline-style stops ("placeholder" / "Next Steps")
       if (
           nudges < 2
           and turn < max_turns - 2
@@ -694,6 +829,7 @@ async def _run_fresh_executor(
 
     nudges = 0
     call_plan, _ = _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
+    pending_img_blocks: list[dict[str, Any]] = []
     for call, args, skip_reason in call_plan:
       if skip_reason:
         messages.append({
@@ -722,19 +858,24 @@ async def _run_fresh_executor(
           "content": sanitize_utf8(result_text),
       })
       if img_blocks:
-        # Attach multimodal crop cleanly in a follow-up user turn (portable across OpenAI/Gemini/Claude)
-        messages.append({"role": "user", "content": img_blocks})
+        pending_img_blocks.extend(img_blocks)
 
-    # Append dynamic time update strictly to newest turn (prefix stays immutable!)
+    # Append dynamic time update strictly to newest tool turn (prefix stays 100% cache-immutable!)
     left = session.time_left()
     if left is not None and messages[-1].get("role") == "tool":
       messages[-1]["content"] += f"\n[round {round_num} | turn {turn+1}/{max_turns} | {int(left // 60)}m left]"
 
-    # Surgical tool-result clearing every 8 turns to keep prompt lean & cache-friendly
-    if (turn + 1) % 8 == 0:
-      surgical_clear_tool_results(messages, keep_recent_tools=6, min_chars=2000)
+    if pending_img_blocks:
+      if messages and messages[-1].get("role") == "user":
+        prev = messages[-1].get("content")
+        if isinstance(prev, list):
+          prev.extend(pending_img_blocks)
+        else:
+          messages[-1]["content"] = [{"type": "text", "text": str(prev or "")}, *pending_img_blocks]
+      else:
+        messages.append({"role": "user", "content": pending_img_blocks})
 
-  return last_summary
+  return last_summary, messages
 
 
 async def _run_blind_auditor(
@@ -848,6 +989,7 @@ async def _run_blind_auditor(
       break
 
     call_plan, _ = _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
+    pending_img_blocks: list[dict[str, Any]] = []
     for call, args, skip_reason in call_plan:
       if skip_reason:
         messages.append({
@@ -893,14 +1035,13 @@ async def _run_blind_auditor(
           "content": sanitize_utf8(result_text),
       })
       if img_blocks:
-        messages.append({"role": "user", "content": img_blocks})
+        pending_img_blocks.extend(img_blocks)
+
+    if pending_img_blocks:
+      messages.append({"role": "user", "content": pending_img_blocks})
 
     if submitted_report is not None:
       break
-
-    # Keep Auditor prompt lean & cache-friendly during multi-turn verification
-    if (turn + 1) % 6 == 0:
-      surgical_clear_tool_results(messages, keep_recent_tools=5, min_chars=2000)
 
   if submitted_report is None:
     return {
@@ -1015,6 +1156,7 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
     )
 
     opt_attempts = 0
+    exec_messages: list[dict[str, Any]] | None = None
     for round_num in range(1, max_mea_rounds + 1):
       left = session.time_left()
       if left is not None and left <= soft_stop_sec:
@@ -1029,10 +1171,12 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
       })
       state.save()
 
-      # 2a. Fresh-Context Bounded Executor (fed deterministic ground-truth disk probe + work notes)
+      # 2a. Cache-Preserving Persistent Executor on Repair Rounds; Fresh Context ONLY on Round 1 or Best-of-N!
+      if subtask_type == "cost_optimization":
+        exec_messages = None
       pre_probe, pre_data, _ = await _probe_deliverables_on_disk(session, state)
-      round_turns = max_subtask_turns if round_num == 1 else max(40, max_subtask_turns - 15)
-      exec_summary = await _run_fresh_executor(
+      round_turns = max_subtask_turns if round_num == 1 else max(35, max_subtask_turns - 20)
+      exec_summary, exec_messages = await _run_executor(
           session,
           llm,
           router,
@@ -1044,6 +1188,7 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
           round_num,
           max_turns=round_turns,
           reserve_sec=finalize_sec,
+          exec_messages=exec_messages,
       )
       if exec_summary:
         last_executor_summary = exec_summary
@@ -1051,10 +1196,7 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
             state, last_executor_summary, llm.usage.summary()
         )
 
-      # 2a-bis. Deterministic Packaging-Rescue Micro-Pass (max 6 turns):
-      # If any registered deliverable is STILL missing after Executor finished while
-      # /tmp/*.py builder scripts exist, run a tiny build-only rescue pass so we NEVER
-      # lose an entire task to a 1-line KeyError right before writing submission.zip!
+      # 2a-bis. Deterministic Packaging-Rescue Micro-Pass (runs inside persistent exec_messages!)
       post_probe, post_data, any_deliverable_exists = await _probe_deliverables_on_disk(session, state)
       missing_paths = [
           d["path"]
@@ -1078,15 +1220,14 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
                 "PACKAGING RESCUE: Your Python builder scripts ALREADY exist in `/tmp/`, "
                 f"but {len(missing_paths)} required deliverable(s) are still missing or unchanged stubs on disk: "
                 + ", ".join(missing_paths[:10])
-                + ". DO NOT re-read reference PDFs or re-run long explorations. Immediately inspect/fix any "
-                "error in your `/tmp/` builder script and RUN it now so EVERY required deliverable and any "
-                "`.zip` archive exists and is non-empty on disk!"
+                + ". DO NOT re-read reference PDFs. Fix any script error and RUN it now so EVERY "
+                "required deliverable and any `.zip` archive exists and is non-empty on disk!"
             ),
             "subtask_type": "repair",
             "target_deliverables": missing_paths,
             "acceptance_criteria": [f"Create and verify non-empty `{p}` on disk." for p in missing_paths[:10]],
         }
-        rescue_summary = await _run_fresh_executor(
+        rescue_summary, exec_messages = await _run_executor(
             session,
             llm,
             router,
@@ -1098,6 +1239,7 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
             round_num,
             max_turns=8,
             reserve_sec=finalize_sec,
+            exec_messages=exec_messages,
         )
         if rescue_summary:
           last_executor_summary = rescue_summary
@@ -1109,9 +1251,8 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
         await session.log(f"mea: watchdog finalize threshold ({left:.0f}s left)")
         break
 
-      # 2b. Zero-Token Disk Probe + Blind Read-Only Independent Auditor
+      # 2b. Zero-Token Disk Probe + Blind Read-Only Independent Auditor (ALWAYS fresh & blind!)
       if state.artifacts and not any_deliverable_exists and not trivial:
-        # Zero-token short-circuit: do NOT burn 15 Auditor LLM calls to confirm an empty output/ dir!
         await session.log(f"mea r{round_num}: disk probe found 0 deliverable files -> skipping LLM audit, forcing immediate build")
         report = {
             "overall_pass": False,
@@ -1148,6 +1289,18 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
             max_turns=max_audit_turns,
             reserve_sec=hard_done_sec,
         )
+
+      # Deterministic Structural Defect Override: NEVER allow overall_pass=True if Disk Probe caught
+      # JSON syntax errors, Python syntax errors, Excel #REF!/#DIV/0! errors, corrupt ZIPs, or 0-geom IFCs!
+      structural_defects = list(post_data.get("structural_defects") or [])
+      if structural_defects:
+        report["overall_pass"] = False
+        gaps = list(report.get("critical_gaps") or [])
+        for df in structural_defects:
+          gaps.insert(0, f"STRUCTURAL_DEFECT (auto-detected): {df}")
+        report["critical_gaps"] = gaps
+        await session.log(f"mea r{round_num}: structural validator blocked pass ({len(structural_defects)} defect(s))")
+
       audit_entry = state.apply_audit_report(round_num, report)
       await session.log(
           f"mea r{round_num} audit: pass={audit_entry['overall_pass']} "
@@ -1158,8 +1311,12 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
       # 2c. Checkpointed Artifact Promotion / Rollback
       raw_cost = audit_entry.get("objective_cost")
       cand_cost = float(raw_cost) if isinstance(raw_cost, (int, float)) else None
-      cleared = state.all_hard_gates_cleared() or (
-          audit_entry["overall_pass"] and not state.unmet_hard_constraints()
+      cleared = (
+          not structural_defects
+          and (
+              state.all_hard_gates_cleared()
+              or (audit_entry["overall_pass"] and not state.unmet_hard_constraints())
+          )
       )
 
       if cleared:
@@ -1201,9 +1358,20 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
       if not cleared:
         if round_num == max_mea_rounds:
           break
-        subtask = await _run_manager_next_subtask(
-            session, llm, state, triage, mode="repair", reserve_sec=finalize_sec
-        )
+        if state.regime == "rubric-deliverable":
+          # Fast-path direct repair handoff (saves a Manager round-trip and passes verbatim PE audit gaps!)
+          last_gaps = list(report.get("critical_gaps") or [])
+          subtask = {
+              "goal": "Address every specific gap identified by the independent Licensed-PE Blind Auditor.",
+              "subtask_type": "repair",
+              "target_deliverables": list(state.artifacts.keys()),
+              "acceptance_criteria": last_gaps[:12] or ["Pass all 5 PE audit gates cleanly."],
+              "failure_focus": "\n".join(str(g) for g in last_gaps[:12]),
+          }
+        else:
+          subtask = await _run_manager_next_subtask(
+              session, llm, state, triage, mode="repair", reserve_sec=finalize_sec
+          )
         continue
 
       # All hard gates cleared! Check Selective Best-of-N optimization eligibility.
