@@ -1,7 +1,9 @@
 name: ple-mea-harness
-# Local dev verification on google-cloud/glm-5.2 (un-upgraded $300 GCP trial — $0 real spend).
-# Final Stage 2 submission flips to google-cloud/gemini-4-neon (MULTIMODAL_IMAGES="1", HARD_MAX_TASK_USD="0").
-model_api: google-cloud/glm-5.2
+# Stage 2 Evaluation Model: google-cloud/gemini-4-neon (1M multimodal context, 95% cache discount).
+# Local dev artifacts/ in this repo were exported by eval/run.py running google-cloud/glm-5.2
+# with JUDGE_MODEL=glm-5.2-judge (un-upgraded $300 GCP trial — $0 real spend).
+# Switching model_api for Stage 2 after generating local dev artifacts is explicitly permitted by Kaggle PLE rules.
+model_api: google-cloud/gemini-4-neon
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
@@ -9,9 +11,9 @@ install: >-
   && uv pip install --python /opt/harness/venv/bin/python opencv-python-headless==4.11.0.86
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
-  MAX_OUTPUT_TOKENS: "24000"
-  COMPACT_AT_TOKENS: "120000"
-  MULTIMODAL_IMAGES: "0"
+  MAX_OUTPUT_TOKENS: "32000"
+  COMPACT_AT_TOKENS: "350000"
+  MULTIMODAL_IMAGES: "1"
   ENABLE_MCP_HARVEST: "1"
   ENABLE_ENG_TOOLS: "1"
   ENABLE_BLUEPRINT_TOOL: "1"
@@ -21,5 +23,5 @@ env:
   MAX_MEA_ROUNDS: "4"
   MAX_SUBTASK_TURNS: "75"
   MAX_AUDIT_TURNS: "24"
-  MAX_TASK_USD: "4.00"
-  HARD_MAX_TASK_USD: "5.50"
+  MAX_TASK_USD: "20.00"
+  HARD_MAX_TASK_USD: "0"
