@@ -270,7 +270,7 @@ def _overlay_alphanumeric_grid(
     cols: int = 6,
     rows: int = 6,
 ) -> Image.Image:
-  """Draws a light RGB alphanumeric coordinate grid (A..F, 1..6) for VLM grounding."""
+  """Draws a high-contrast RGB alphanumeric coordinate grid (A..F, 1..6) with white pill labels."""
   out = img.convert("RGB")
   draw = ImageDraw.Draw(out)
   w, h = out.size
@@ -278,19 +278,23 @@ def _overlay_alphanumeric_grid(
 
   for c in range(1, cols):
     x = int(w * c / cols)
-    draw.line([(x, 0), (x, h)], fill=(220, 40, 40), width=1)
+    draw.line([(x, 0), (x, h)], fill=(225, 70, 70), width=1)
   for r in range(1, rows):
     y = int(h * r / rows)
-    draw.line([(0, y), (w, y)], fill=(220, 40, 40), width=1)
+    draw.line([(0, y), (w, y)], fill=(225, 70, 70), width=1)
 
   for c in range(cols):
-    cx = int(w * (c + 0.05) / cols)
+    cx = int(w * (c + 0.04) / cols)
     nx = bbox_norm[0] + (bbox_norm[2] - bbox_norm[0]) * (c / cols)
-    draw.text((cx, 4), f"{col_labels[c]} ({nx:.2f})", fill=(200, 0, 0))
+    lbl = f"{col_labels[c]}({nx:.2f})"
+    draw.rectangle([cx - 2, 2, cx + len(lbl) * 6 + 4, 16], fill=(255, 255, 255), outline=(220, 60, 60))
+    draw.text((cx, 3), lbl, fill=(185, 0, 0))
   for r in range(rows):
-    ry = int(h * (r + 0.05) / rows)
+    ry = int(h * (r + 0.04) / rows)
     ny = bbox_norm[1] + (bbox_norm[3] - bbox_norm[1]) * (r / rows)
-    draw.text((4, ry), f"{r + 1} ({ny:.2f})", fill=(200, 0, 0))
+    lbl = f"{r + 1}({ny:.2f})"
+    draw.rectangle([2, ry - 1, len(lbl) * 6 + 8, ry + 13], fill=(255, 255, 255), outline=(220, 60, 60))
+    draw.text((4, ry), lbl, fill=(185, 0, 0))
   return out
 
 
@@ -312,19 +316,35 @@ def _encode_rgb_png(img: Image.Image, max_bytes: int) -> tuple[bytes, tuple[int,
   return data, cur.size
 
 
+def _layer_color(layer: str) -> tuple[int, int, int]:
+  palette = [
+      (25, 25, 25),
+      (29, 78, 216),
+      (185, 28, 28),
+      (21, 128, 61),
+      (126, 34, 206),
+      (180, 83, 9),
+      (15, 118, 110),
+      (190, 24, 93),
+  ]
+  return palette[abs(hash(layer)) % len(palette)]
+
+
 def _crop_dxf_region(
     path: str,
     bbox_norm: tuple[float, float, float, float],
     max_bytes: int = 1_400_000,
 ) -> tuple[str, bytes]:
-  """Extracts DXF text/block/dimension entities in bbox_norm and renders a RGB wireframe PNG."""
+  """Extracts DXF geometry/text/block/dimension entities in bbox_norm and renders a color-coded RGB wireframe PNG."""
+  import math
   x0, y0, x1, y1 = bbox_norm
   doc = ezdxf.readfile(path)
   msp = doc.modelspace()
 
   xs: list[float] = []
   ys: list[float] = []
-  segments: list[tuple[float, float, float, float]] = []
+  segments: list[tuple[float, float, float, float, str]] = []
+  circles: list[tuple[float, float, float, str]] = []
   texts: list[tuple[float, float, str, str, str]] = []  # (x, y, layer, etype, text)
 
   for ent in msp:
@@ -334,16 +354,50 @@ def _crop_dxf_region(
       s, e = ent.dxf.start, ent.dxf.end
       xs.extend([float(s.x), float(e.x)])
       ys.extend([float(s.y), float(e.y)])
-      segments.append((float(s.x), float(s.y), float(e.x), float(e.y)))
+      segments.append((float(s.x), float(s.y), float(e.x), float(e.y), layer))
     elif etype == "LWPOLYLINE":
       pts = [(float(p[0]), float(p[1])) for p in ent.get_points()]
       for i in range(len(pts)):
         xs.append(pts[i][0])
         ys.append(pts[i][1])
         if i + 1 < len(pts):
-          segments.append((pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]))
+          segments.append((pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], layer))
       if getattr(ent, "closed", False) and len(pts) >= 2:
-        segments.append((pts[-1][0], pts[-1][1], pts[0][0], pts[0][1]))
+        segments.append((pts[-1][0], pts[-1][1], pts[0][0], pts[0][1], layer))
+    elif etype == "POLYLINE":
+      try:
+        pts = [(float(v.dxf.location.x), float(v.dxf.location.y)) for v in ent.vertices]
+        for i in range(len(pts)):
+          xs.append(pts[i][0])
+          ys.append(pts[i][1])
+          if i + 1 < len(pts):
+            segments.append((pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], layer))
+      except Exception:
+        pass
+    elif etype == "CIRCLE":
+      c = ent.dxf.center
+      r = abs(float(getattr(ent.dxf, "radius", 0.0)))
+      cx, cy = float(c.x), float(c.y)
+      xs.extend([cx - r, cx + r])
+      ys.extend([cy - r, cy + r])
+      circles.append((cx, cy, r, layer))
+    elif etype == "ARC":
+      c = ent.dxf.center
+      r = abs(float(getattr(ent.dxf, "radius", 0.0)))
+      a0 = math.radians(float(getattr(ent.dxf, "start_angle", 0.0)))
+      a1 = math.radians(float(getattr(ent.dxf, "end_angle", 360.0)))
+      if a1 <= a0:
+        a1 += 2.0 * math.pi
+      n_steps = 12
+      prev = None
+      for k in range(n_steps + 1):
+        ang = a0 + (a1 - a0) * (k / n_steps)
+        px_w, py_w = float(c.x) + r * math.cos(ang), float(c.y) + r * math.sin(ang)
+        xs.append(px_w)
+        ys.append(py_w)
+        if prev is not None:
+          segments.append((prev[0], prev[1], px_w, py_w, layer))
+        prev = (px_w, py_w)
     elif etype in ("TEXT", "MTEXT", "ATTRIB"):
       txt = ent.plain_text() if etype == "MTEXT" else str(getattr(ent.dxf, "text", ""))
       ins = getattr(ent.dxf, "insert", None)
@@ -385,7 +439,6 @@ def _crop_dxf_region(
   wx1 = min_x + x1 * span_x
   wy_top = max_y - y0 * span_y
   wy_bot = max_y - y1 * span_y
-  # Also allow tiny margin so border annotations are never clipped
   pad_x, pad_y = span_x * 0.02, span_y * 0.02
 
   matched = [
@@ -395,28 +448,41 @@ def _crop_dxf_region(
   ]
   matched.sort(key=lambda t: (-round(t[1], 2), t[0]))
 
-  # Render crisp 24-bit RGB wireframe preview of the cropped DXF window
-  w_px, h_px = 1200, 900
+  # Render crisp 24-bit color-coded RGB wireframe preview with world-coordinate border ticks
+  w_px, h_px = 1280, 960
   img = Image.new("RGB", (w_px, h_px), (255, 255, 255))
   draw = ImageDraw.Draw(img)
   cw = max(1e-6, wx1 - wx0)
   ch = max(1e-6, wy_top - wy_bot)
+  # Preserve uniform aspect ratio so circles stay circular & geometry isn't distorted
+  scale = min((w_px - 80) / cw, (h_px - 80) / ch)
+  off_x = (w_px - cw * scale) * 0.5
+  off_y = (h_px - ch * scale) * 0.5
 
   def _to_px(x: float, y: float) -> tuple[int, int]:
-    px = int((x - wx0) / cw * (w_px - 40) + 20)
-    py = int((wy_top - y) / ch * (h_px - 40) + 20)
-    return px, py
+    return int(off_x + (x - wx0) * scale), int(off_y + (wy_top - y) * scale)
 
-  for sx, sy, ex, ey in segments[:6000]:
+  for sx, sy, ex, ey, layer in segments[:8000]:
     if max(sx, ex) < wx0 - pad_x or min(sx, ex) > wx1 + pad_x:
       continue
     if max(sy, ey) < wy_bot - pad_y or min(sy, ey) > wy_top + pad_y:
       continue
-    draw.line([_to_px(sx, sy), _to_px(ex, ey)], fill=(30, 30, 30), width=1)
+    draw.line([_to_px(sx, sy), _to_px(ex, ey)], fill=_layer_color(layer), width=2)
 
-  for x, y, _, _, txt in matched[:120]:
+  for cx, cy, r, layer in circles[:2000]:
+    if cx + r < wx0 - pad_x or cx - r > wx1 + pad_x or cy + r < wy_bot - pad_y or cy - r > wy_top + pad_y:
+      continue
+    p0 = _to_px(cx - r, cy + r)
+    p1 = _to_px(cx + r, cy - r)
+    draw.ellipse([min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1])], outline=_layer_color(layer), width=2)
+
+  for x, y, _, _, txt in matched[:140]:
     px, py = _to_px(x, y)
-    draw.text((max(2, min(w_px - 40, px)), max(2, min(h_px - 16, py))), txt[:48], fill=(0, 60, 180))
+    draw.text((max(4, min(w_px - 50, px)), max(18, min(h_px - 18, py))), txt[:48], fill=(0, 60, 180))
+
+  # World-unit coordinate legend strip along bottom edge
+  draw.rectangle([0, h_px - 22, w_px, h_px], fill=(241, 245, 249))
+  draw.text((8, h_px - 17), f"CAD World Window: X=[{wx0:.2f}, {wx1:.2f}] | Y=[{wy_bot:.2f}, {wy_top:.2f}] (uniform scale)", fill=(15, 23, 42))
 
   gridded = _overlay_alphanumeric_grid(img, (x0, y0, x1, y1))
   png_bytes, final_size = _encode_rgb_png(gridded, max_bytes)
@@ -427,7 +493,7 @@ def _crop_dxf_region(
   summary = (
       f"Cropped DXF drawing bbox_norm={[round(x0,3), round(y0,3), round(x1,3), round(y1,3)]} "
       f"(world X=[{wx0:.2f},{wx1:.2f}], Y=[{wy_bot:.2f},{wy_top:.2f}]) -> "
-      f"{final_size[0]}x{final_size[1]}px RGB wireframe ({len(png_bytes):,} bytes).\n"
+      f"{final_size[0]}x{final_size[1]}px color-coded RGB wireframe ({len(png_bytes):,} bytes).\n"
       f"Entities inside crop ({len(matched)} matched of {len(texts)} total text/block items):\n"
       + ("\n".join(lines)[:4500] if lines else "(no text/block entities inside this crop; try mode='index' or wider bbox_norm)")
   )

@@ -107,6 +107,41 @@ for root in roots:
                         meta["schema"] = m.group(1)
                 except Exception:
                     pass
+            elif ext == ".json" and st.st_size < 2_000_000:
+                try:
+                    obj = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(obj, dict):
+                        meta["keys"] = list(obj.keys())[:12]
+                    elif isinstance(obj, list):
+                        meta["items"] = len(obj)
+                except Exception:
+                    pass
+            elif ext == ".zip" and st.st_size < 100_000_000:
+                try:
+                    with zipfile.ZipFile(p) as zf:
+                        names = [zi.filename for zi in zf.infolist() if not zi.is_dir()]
+                        meta["zip_members"] = names[:12]
+                        if len(names) > 12:
+                            meta["zip_total"] = len(names)
+                except Exception:
+                    pass
+            elif ext == ".docx" and st.st_size < 25_000_000:
+                try:
+                    with zipfile.ZipFile(p) as zf:
+                        if "word/document.xml" in zf.namelist():
+                            xml_txt = zf.read("word/document.xml").decode("utf-8", errors="replace")
+                            meta["paragraphs_est"] = xml_txt.count("<w:p")
+                            meta["tables_est"] = xml_txt.count("<w:tbl")
+                except Exception:
+                    pass
+            elif ext == ".dxf" and st.st_size < 50_000_000:
+                try:
+                    head = p.read_bytes()[:4096].decode("latin-1", "replace")
+                    m = re.search(r"AC10\d\d", head)
+                    if m:
+                        meta["dxf_ver"] = m.group(0)
+                except Exception:
+                    pass
             files.append({
                 "path": str(p),
                 "size": st.st_size,

@@ -60,16 +60,25 @@ def _lookup_rx(
 def _voltage_drop(params: dict[str, Any]) -> dict[str, Any]:
   current_a = float(params["current_a"])
   voltage_v = float(params["voltage_v"])
-  length_ft = float(params["length_ft"])
+  if "length_ft" in params:
+    length_ft = float(params["length_ft"])
+  elif "length_m" in params:
+    length_ft = float(params["length_m"]) * 3.280839895
+  else:
+    raise KeyError("Provide length_ft (Imperial) or length_m (SI)")
   phases = int(params.get("phases", 3))
   pf = float(params.get("power_factor", 0.85))
   n_parallel = max(1, int(params.get("parallel_sets", 1)))
   max_vd_pct = float(params.get("max_vd_pct", 3.0))
 
-  if "r_ohm_per_kft" in params and "x_ohm_per_kft" in params:
+  if "r_ohm_per_kft" in params:
     r_kft = float(params["r_ohm_per_kft"])
-    x_kft = float(params["x_ohm_per_kft"])
+    x_kft = float(params.get("x_ohm_per_kft", 0.0))
     size = str(params.get("size", "custom"))
+  elif "r_ohm_per_km" in params:
+    r_kft = float(params["r_ohm_per_km"]) * 0.3048
+    x_kft = float(params.get("x_ohm_per_km", 0.0)) * 0.3048
+    size = str(params.get("size", "custom_si"))
   else:
     size = str(params["size"])
     r_kft, x_kft = _lookup_rx(

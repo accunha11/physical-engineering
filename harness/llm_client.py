@@ -330,6 +330,34 @@ class OutOfTime(Exception):
   """Task time budget exhausted."""
 
 
+def prune_old_images(
+    messages: list[dict[str, Any]],
+    keep_recent_images: int = 3,
+) -> int:
+  """Replaces older base64 `image_url` blocks in user turns with compact text notes.
+
+  Preserves all accompanying RapidOCR/text summary blocks and keeps the most
+  recent `keep_recent_images` PNGs intact so long multi-sheet drawing packages
+  never hit HTTP 400 payload-size limits or bloat context tokens.
+  """
+  img_locs: list[tuple[int, int]] = []
+  for mi, m in enumerate(messages):
+    content = m.get("content")
+    if isinstance(content, list):
+      for pi, part in enumerate(content):
+        if isinstance(part, dict) and part.get("type") == "image_url":
+          img_locs.append((mi, pi))
+  if len(img_locs) <= keep_recent_images:
+    return 0
+  to_prune = img_locs[:-keep_recent_images] if keep_recent_images > 0 else img_locs
+  for mi, pi in to_prune:
+    messages[mi]["content"][pi] = {
+        "type": "text",
+        "text": "[older blueprint image pruned to save context/payload budget; OCR text summary above retained — re-call inspect_drawing(mode='crop') if you need to re-view it]",
+    }
+  return len(to_prune)
+
+
 def surgical_clear_tool_results(
     messages: list[dict[str, Any]],
     keep_recent_tools: int = 6,
@@ -571,6 +599,8 @@ class LLMClient:
       call_timeout = None if left is None else min(1200.0, max(10.0, left - reserve_sec))
 
       try:
+        # Proactively cap accumulated base64 blueprint images to prevent multi-sheet payload bloat
+        prune_old_images(messages, keep_recent_images=4)
         if self.use_streaming:
           reply = await self._stream_once(
               messages, tools, tool_choice, effort, out_limit, call_timeout
@@ -596,10 +626,15 @@ class LLMClient:
 
         # Handle 400 / BadRequest adaptations without blindly retrying unchanged
         if status == 400 or isinstance(exc, StreamBadRequest):
-          if CONTEXT_FULL.search(text):
+          if CONTEXT_FULL.search(text) or any(
+              k in text.lower() for k in ("payload", "entity too large", "too many images", "request size")
+          ):
+            pruned_imgs = prune_old_images(messages, keep_recent_images=1)
             cleared = surgical_clear_tool_results(messages, keep_recent_tools=3, min_chars=500)
-            if cleared > 0:
-              await self.session.log(f"llm: context full -> surgically cleared {cleared} tool outputs")
+            if pruned_imgs > 0 or cleared > 0:
+              await self.session.log(
+                  f"llm: context/payload full -> pruned {pruned_imgs} image(s) & cleared {cleared} tool outputs"
+              )
               continue
             if out_limit > MIN_OUTPUT:
               out_limit = max(MIN_OUTPUT, out_limit // 2)
@@ -618,7 +653,9 @@ class LLMClient:
             await self.session.log(f"llm: lowering output limit to {out_limit}")
             continue
           if ("valid json" in text.lower() or "invalid_argument" in text.lower()) and len(messages) > 3:
-            # Drop the trailing malformed assistant+tool exchange and ask model to retry cleanly
+            # Drop any trailing deferred multimodal user turn + malformed assistant+tool exchange cleanly
+            if len(messages) > 3 and messages[-1].get("role") == "user" and isinstance(messages[-1].get("content"), list):
+              messages.pop()
             while len(messages) > 3 and messages[-1].get("role") == "tool":
               messages.pop()
             if len(messages) > 3 and messages[-1].get("role") == "assistant":

@@ -143,9 +143,10 @@ Engineering Execution Discipline:
 3. EXACT SCHEMA & FORMAT COMPLIANCE (ZERO UNFORCED PARSE FAILURES): Before writing any `.json`, `.csv`, `.xlsx`, `.dxf`, `.ifc`, or `.zip` deliverable, re-read EVERY schema requirement, exact filename, exact JSON key name, exact CSV header, and exact archive layout from the task prompt and any starter/template files. Run a self-check script confirming valid JSON/CSV/ZIP parsing, zero NaN/Inf/null values, zero Excel formula errors (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#N/A`), and 100% key/header agreement.
 4. DETERMINISTIC PARAMETRIC OPTIMIZATION & FAST PACKAGING: On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum. Save solved numerical results to `/tmp/solved_results.json` FIRST so formatting/packaging scripts run in <1s without re-running long simulations!
 5. REAL 3D IFC4 GEOMETRY & RASTER BLUEPRINTS:
-   - Whenever authoring an `.ifc` model or clash-free 3D MEP routing (pipes, ducts, cable trays, structural grids, site models), prefer `route_and_build_ifc` to solve exact Minkowski-inflated 3D A* orthogonal routes around obstacles, synthesize buildingSMART-valid 3D `IfcExtrudedAreaSolid` geometry + `IfcDistributionPort` connectivity, auto-audit zero clashes, and write both `.ifc` and self-contained `solution.py` directly! If writing custom `ifcopenshell` code manually, ALWAYS create real 3D solid geometry (`IfcExtrudedAreaSolid` with valid `IfcGeometricRepresentationContext`) and run `audit_ifc` immediately to confirm `tessellated_elements > 0`, `schema_error_count == 0`, and `clash_count == 0`.
+   - Whenever authoring an `.ifc` model or clash-free 3D MEP routing (pipes, ducts, cable trays, structural grids, site models), prefer `route_and_build_ifc` (pass `base_ifc_path` if an existing architectural/structural `.ifc` exists in the project folder so all structural obstacles are auto-imported via OpenCASCADE!) to solve exact Minkowski-inflated 3D A* orthogonal routes, synthesize buildingSMART-valid 3D `IfcExtrudedAreaSolid` geometry + `IfcDistributionPort` connectivity + `IfcPropertySet` metadata, auto-audit zero clashes, and write both `.ifc` and self-contained `solution.py` directly! If writing custom `ifcopenshell` code manually, ALWAYS create real 3D solid geometry (`IfcExtrudedAreaSolid` with valid `IfcGeometricRepresentationContext`) and run `audit_ifc` immediately to confirm `tessellated_elements > 0`, `schema_error_count == 0`, and `clash_count == 0`.
+   - For CAD `.dxf` drawings, use `audit_dxf` + `inspect_drawing(mode='crop')` to inspect color-coded geometry, layers, blocks/ATTRIBs, and world coordinates; always run `audit_dxf` on any `.dxf` deliverable you write.
    - For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet (plus targeted `mode='crop'` on critical callouts) and save extracted coordinates into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc pixel scripts without producing an end-to-end deliverable first!
-6. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
+6. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic tools (`read_document`, `audit_ifc`, `audit_dxf`, `calc_thermal`, `calc_electrical`, `calc_structural`, `unit_check`, `inspect_drawing`).
 7. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
    - Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
    - Ensure 100% numerical agreement across ALL deliverables (schedules, workbooks, CAD/IFC models, cost ledgers, and narrative summaries — recompute every total from raw schedule rows + unit price tables).
@@ -161,7 +162,7 @@ Your Mandatory Audit Protocol (be thorough AND efficient — consolidate checks 
 2. Check for disqualifying defects immediately:
    - Missing deliverable files, missing archive members, wrong filenames/paths, unreadable/corrupt `.xlsx`/`.docx`/`.pdf`/`.ifc`/`.dxf`/`.zip`, or ANY `STRUCTURAL_DEFECT` flagged by the Disk Probe (missing required JSON keys, wrong CSV headers, NaN/Inf values, Excel `#REF!`/`#DIV/0!`/`#VALUE!`/`#NAME?`/`#N/A` formula errors, Python syntax errors, or 0-geometry IFC files).
    - Placeholder text (`placeholder`, `TODO`, `TBD`, `N/A` where data is required, empty/header-only spreadsheets, zeroed-out schedules).
-3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`):
+3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `audit_dxf`, `calc_thermal`, `calc_electrical`, `calc_structural`, `unit_check`, `inspect_drawing`):
    a) **Dual Recall + Precision Constraint Register Audit:** Check EVERY file in the Step-0 Project Manifest — did the deliverables AND any required `constraint_register` (`.csv`/`.xlsx`) capture EVERY governing hard/soft rule from EVERY spec, BOD, memo, drawing note, and vendor sheet (Recall), **AND** is EVERY single register row genuinely grounded in a real corpus citation with exact schema formatting and zero ungrounded padding/boilerplate/duplicates (Precision — remember precision < 0.60 voids the entire register!)? FAIL `overall_pass` if either recall OR precision is defective!
    b) **Package-Level / Global Constraints & Exact Schema Keys:** Explicitly verify every cross-item/system-wide rule (standardization limits, distinct-size caps, shared duct-bank/tray/manifold limits, total equipment/port coverage) AND verify every required JSON key, CSV column name, and file path specified in the prompt!
    c) **Zero-Tolerance Cross-File Reconciliation (ANTI-RUBBER-STAMP RULE):** NEVER copy `objective_cost`, totals, or compliance claims from the Executor's workbook/report. ALWAYS recompute costs, loads, capacities, margins, and row-by-row matches directly from the raw deliverable schedule + raw project price-book/spec tables inside `verify_python` (cross-checking SI & Imperial units). FAIL `overall_pass` if ANY recomputed total disagrees by >0.5% or ANY row/constraint fails!
@@ -233,6 +234,7 @@ init_hashes = {json.dumps(init_hashes)}
 out = []
 structural_defects = []
 ph_re = re.compile(r"\\b(?:placeholder|TODO|TBD|insert here|dummy)\\b", re.I)
+tpl_re = re.compile({json.dumps(r"\{\{[^}]+\}\}|\[INSERT(?:\s+[^\]]*)?\]")}, re.I)
 stub_re = re.compile(r"stub was never replaced|no model was authored|raise NotImplementedError", re.I)
 xlsx_err_tokens = ("#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!")
 
@@ -279,6 +281,40 @@ def inspect_bytes(label, raw, ext):
         info["ifc_has_shape_rep"] = has_shape
         if n_ent > 0 and not has_shape:
             structural_defects.append(f"IFC_ZERO_GEOMETRY in {{label}}: {{n_ent}} entities but ZERO IfcShapeRepresentation!")
+    elif ext == ".dxf":
+        txt = raw.decode("latin-1", errors="replace")
+        has_entities = "ENTITIES" in txt.upper()
+        has_eof = "EOF" in txt[-200:].upper()
+        info["dxf_has_entities"] = has_entities
+        info["dxf_has_eof"] = has_eof
+        if not has_entities or not has_eof:
+            structural_defects.append(f"DXF_CORRUPT_OR_EMPTY in {{label}}: missing ENTITIES or EOF marker")
+    elif ext == ".docx":
+        try:
+            import xml.etree.ElementTree as ET
+            with zipfile.ZipFile(io.BytesIO(raw)) as dz:
+                if "word/document.xml" not in dz.namelist():
+                    structural_defects.append(f"DOCX_CORRUPT in {{label}}: missing word/document.xml")
+                else:
+                    root = ET.fromstring(dz.read("word/document.xml"))
+                    dtext = " ".join(t.text for t in root.iter() if t.tag.endswith("}}t") and t.text)
+                    info["docx_chars"] = len(dtext)
+                    if len(dtext.strip()) < 20:
+                        structural_defects.append(f"DOCX_EMPTY in {{label}}: extracted text < 20 chars")
+                    tpl_hits = tpl_re.findall(dtext)
+                    if tpl_hits:
+                        structural_defects.append(f"DOCX_UNRENDERED_PLACEHOLDER in {{label}}: {{tpl_hits[:3]}}")
+        except Exception as e:
+            info["docx_error"] = str(e)[:180]
+            structural_defects.append(f"DOCX_CORRUPT in {{label}}: {{e}}")
+    elif ext == ".pdf":
+        if not raw.startswith(b"%PDF-"):
+            structural_defects.append(f"PDF_CORRUPT in {{label}}: invalid PDF header")
+        else:
+            pages = len(re.findall(rb"/Type\\s*/Page\\b", raw))
+            info["pdf_pages_est"] = pages
+            if pages == 0:
+                structural_defects.append(f"PDF_EMPTY in {{label}}: 0 pages detected")
     elif ext in (".xlsx", ".xlsm"):
         try:
             import openpyxl
@@ -326,7 +362,7 @@ for p in paths:
                             continue
                         m_entry = {{"name": zi.filename, "size": zi.file_size}}
                         mext = pathlib.Path(zi.filename).suffix.lower()
-                        if mext in (".json", ".csv", ".py", ".ifc", ".xlsx", ".xlsm") and zi.file_size < 8_000_000:
+                        if mext in (".json", ".csv", ".py", ".ifc", ".dxf", ".docx", ".pdf", ".xlsx", ".xlsm") and zi.file_size < 8_000_000:
                             try:
                                 m_entry.update(inspect_bytes(f"{{p}}::{{zi.filename}}", zf.read(zi.filename), mext))
                             except Exception:
@@ -337,7 +373,7 @@ for p in paths:
                 item["zip_error"] = str(e)
                 structural_defects.append(f"ZIP_CORRUPT in {{p}}: {{e}}")
         elif raw_bytes:
-            if ext in (".json", ".csv", ".py", ".ifc", ".xlsx", ".xlsm"):
+            if ext in (".json", ".csv", ".py", ".ifc", ".dxf", ".docx", ".pdf", ".xlsx", ".xlsm"):
                 item.update(inspect_bytes(p, raw_bytes, ext))
             if ext in (".md", ".txt", ".csv", ".json", ".py", ".yaml", ".yml"):
                 txt = raw_bytes.decode("utf-8", errors="replace")[:40000]
@@ -346,6 +382,9 @@ for p in paths:
                 hits = ph_re.findall(txt)
                 if hits:
                     item["placeholder_hits"] = len(hits)
+                tpl_hits = tpl_re.findall(txt)
+                if tpl_hits and ext in (".md", ".txt", ".json", ".csv"):
+                    structural_defects.append(f"UNRENDERED_PLACEHOLDER in {{p}}: {{tpl_hits[:3]}}")
     out.append(item)
 work_notes = pathlib.Path("/tmp/ple_work_notes.md")
 notes_text = ""

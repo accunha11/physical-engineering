@@ -1,6 +1,6 @@
-# Manage–Execute–Audit (MEA v6.3) Agent Harness for Physical-Engineering's Last Exam (PLE)
+# Manage–Execute–Audit (MEA v7.0) Agent Harness for Physical-Engineering's Last Exam (PLE)
 
-An open-source, verification-first multi-role agent harness built for Google's **Physical-Engineering's Last Exam (PLE)** competition. MEA v6.3 combines **cache-preserving persistent execution** across repair rounds (**88–93% prompt-cache hit rates**), a **zero-token deterministic structural/schema/formula/IFC validator**, a **100% fresh Blind Read-Only PE Auditor** with **Dual Recall + Precision constraint-register gating**, **Step-0 MCP harvesting** (48 direct tools), and pre-bundled deterministic engineering & vision tools (`/opt/harness`), including a **3D Minkowski-inflated orthogonal A\* MEP router & IFC4 solid geometry synthesizer** (`ifc_builder.py`) paired with an **exact OpenCASCADE BRep clash/clearance auditor** (`audit_ifc.py`).
+An open-source, verification-first multi-role agent harness built for Google's **Physical-Engineering's Last Exam (PLE)** competition. MEA v7.0 combines **cache-preserving persistent execution** across repair rounds (**88–93% prompt-cache hit rates**) with **smart image-history pruning**, a **zero-token multi-format structural/schema/formula/IFC/DXF/DOCX/PDF/placeholder validator**, a **100% fresh Blind Read-Only PE Auditor** with **Dual Recall + Precision constraint-register gating**, **Step-0 rich corpus triage & MCP harvesting** (48 direct tools), and **9 pre-bundled deterministic engineering & vision modules** (`/opt/harness`): 3D A\* IFC4 solid router with OpenCASCADE `base_ifc_path` obstacle auto-import + multi-storey + `IfcPropertySet` (`ifc_builder.py`), exact OpenCASCADE BRep clash/clearance auditing (`audit_ifc.py`), CAD DXF QA (`audit_dxf.py`), color-coded DXF/PDF/PNG cropping + RapidOCR (`blueprint_tool.py`), Structural/Geotechnical/Hydraulic verification (`audit_structural.py`), `CoolProp` thermal (`audit_thermal.py`), SI/Imperial NEC electrical (`audit_electrical.py`), `Pint` unit guard (`unit_guard.py`), and unified document reader (`doc_reader.py`).
 
 ---
 
@@ -30,7 +30,7 @@ Evaluated across **all 29 public dev tasks** on two distinct model families (**2
 - `submission.yaml` — Stage 2 harness specification (`google-cloud/gemini-4-neon`, `MULTIMODAL_IMAGES="1"`, `MAX_OUTPUT_TOKENS="32000"`, `COMPACT_AT_TOKENS="350000"`, `HARD_MAX_TASK_USD="0"`).
 - `serve.py` & `taskbridge.py` — WebSocket TaskBridge server binding the dual-container contract.
 - `requirements.txt` — Pre-bundled deterministic engineering & vision stack (`ifcopenshell`, `CoolProp`, `ezdxf`, `pymupdf`, `rapidocr-onnxruntime`, `pint`, `openpyxl`, `python-docx`, `scipy`).
-- `harness/` — Full MEA v6.3 implementation (`mea_loop.py`, `triage.py`, `state.py`, `tools.py`, `llm_client.py`, `engineering/{audit_ifc,ifc_builder,blueprint_tool,doc_reader,audit_thermal,audit_electrical,unit_guard}.py`).
+- `harness/` — Full MEA v7.0 implementation (`mea_loop.py`, `triage.py`, `state.py`, `tools.py`, `llm_client.py`, `engineering/{audit_ifc,ifc_builder,audit_dxf,audit_structural,blueprint_tool,doc_reader,audit_thermal,audit_electrical,unit_guard}.py`).
 - `artifacts/` — Unpacked dev-set deliverables exported via `eval/run.py` on `google-cloud/glm-5.2` (**27/29 usable tasks**, 198 MiB, 615 files).
 - `LICENSE` — MIT License.
 

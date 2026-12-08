@@ -27,9 +27,75 @@ from typing import Any
 
 import ifcopenshell
 import ifcopenshell.api
+import ifcopenshell.geom
 import ifcopenshell.guid
 
 from harness.engineering.audit_ifc import audit_ifc_file
+
+DEFAULT_IMPORT_SKIP_CLASSES = frozenset({
+    "IfcSite",
+    "IfcBuilding",
+    "IfcBuildingStorey",
+    "IfcSpace",
+    "IfcOpeningElement",
+    "IfcDistributionPort",
+    "IfcAnnotation",
+})
+
+
+def extract_obstacles_from_ifc(
+    ifc_path: str,
+    *,
+    include_classes: list[str] | None = None,
+    skip_classes: list[str] | None = None,
+    emit_ifc: bool = False,
+) -> list[dict[str, Any]]:
+  """Extracts exact 3D world-space AABBs for solid products from an existing IFC file."""
+  model = None
+  obstacles: list[dict[str, Any]] = []
+  inc_set = set(include_classes) if include_classes else None
+  skip_set = set(skip_classes) if skip_classes is not None else set(DEFAULT_IMPORT_SKIP_CLASSES)
+  try:
+    model = ifcopenshell.open(ifc_path)
+    settings = ifcopenshell.geom.settings()
+    settings.set(settings.USE_WORLD_COORDS, True)
+    it = ifcopenshell.geom.iterator(settings, model, num_threads=2)
+    if it.initialize():
+      while True:
+        try:
+          shape = it.get()
+          elem = model.by_id(shape.id)
+          cls = elem.is_a()
+          if cls in skip_set or (inc_set is not None and cls not in inc_set):
+            pass
+          else:
+            verts = shape.geometry.verts
+            if verts and len(verts) >= 3:
+              xs = verts[0::3]
+              ys = verts[1::3]
+              zs = verts[2::3]
+              obstacles.append({
+                  "name": str(getattr(elem, "Name", None) or f"{cls}_{elem.id()}"),
+                  "ifc_class": cls,
+                  "type": cls.replace("Ifc", "").lower(),
+                  "bbox_m": [
+                      round(min(xs), 4),
+                      round(min(ys), 4),
+                      round(min(zs), 4),
+                      round(max(xs), 4),
+                      round(max(ys), 4),
+                      round(max(zs), 4),
+                  ],
+                  "emit_ifc": emit_ifc,
+              })
+        except Exception:
+          pass
+        if not it.next():
+          break
+  finally:
+    del model
+    gc.collect()
+  return obstacles
 
 # 6 orthogonal 3D grid directions: (+X, -X, +Y, -Y, +Z, -Z)
 DIRS_6 = (
@@ -359,24 +425,55 @@ def build_ifc4_model(
 
   site = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcSite", name="Site")
   building = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuilding", name="Building")
-  storey = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuildingStorey", name="Level_1")
-
   ifcopenshell.api.run("aggregate.assign_object", model, products=[site], relating_object=project)
   ifcopenshell.api.run("aggregate.assign_object", model, products=[building], relating_object=site)
-  ifcopenshell.api.run("aggregate.assign_object", model, products=[storey], relating_object=building)
+
+  storeys_spec = spec.get("storeys") or [{"name": "Level_1", "elevation_m": 0.0}]
+  storey_map: dict[str, Any] = {}
+  default_storey = None
+  for st_s in storeys_spec:
+    sname = str(st_s.get("name") or "Level_1")
+    st_ent = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuildingStorey", name=sname)
+    if st_s.get("elevation_m") is not None:
+      st_ent.Elevation = float(st_s["elevation_m"])
+    ifcopenshell.api.run("aggregate.assign_object", model, products=[st_ent], relating_object=building)
+    storey_map[sname] = st_ent
+    if default_storey is None:
+      default_storey = st_ent
+
+  def _resolve_storey(name: str | None) -> Any:
+    if name and name in storey_map:
+      return storey_map[name]
+    return default_storey
+
+  def _attach_pset(ent: Any, pset_name: str, props: dict[str, Any]) -> None:
+    clean = {str(k): v for k, v in props.items() if v is not None}
+    if not clean:
+      return
+    try:
+      pset = ifcopenshell.api.run("pset.add_pset", model, product=ent, name=pset_name)
+      ifcopenshell.api.run("pset.edit_pset", model, pset=pset, properties=clean)
+    except Exception:
+      pass
 
   zero_pt = model.createIfcCartesianPoint((0.0, 0.0, 0.0))
   z_dir = model.createIfcDirection((0.0, 0.0, 1.0))
   x_dir = model.createIfcDirection((1.0, 0.0, 0.0))
   origin_placement = model.createIfcAxis2Placement3D(zero_pt, z_dir, x_dir)
 
-  def add_box_entity(name: str, ifc_class: str, bbox: list[float]) -> Any:
+  def add_box_entity(
+      name: str,
+      ifc_class: str,
+      bbox: list[float],
+      storey_name: str | None = None,
+      properties: dict[str, Any] | None = None,
+  ) -> Any:
     x0, y0, z0, x1, y1, z1 = [float(v) for v in bbox]
     dx, dy, dz = max(1e-3, abs(x1 - x0)), max(1e-3, abs(y1 - y0)), max(1e-3, abs(z1 - z0))
     cx, cy, bz = 0.5 * (x0 + x1), 0.5 * (y0 + y1), min(z0, z1)
     cls = ifc_class if ifc_class in VALID_BOX_CLASSES else "IfcBuildingElementProxy"
     ent = ifcopenshell.api.run("root.create_entity", model, ifc_class=cls, name=name)
-    ifcopenshell.api.run("spatial.assign_container", model, products=[ent], relating_structure=storey)
+    ifcopenshell.api.run("spatial.assign_container", model, products=[ent], relating_structure=_resolve_storey(storey_name))
 
     loc_pt = model.createIfcCartesianPoint((cx, cy, bz))
     ent.ObjectPlacement = model.createIfcLocalPlacement(
@@ -386,11 +483,19 @@ def build_ifc4_model(
     solid = model.createIfcExtrudedAreaSolid(prof, origin_placement, z_dir, dz)
     rep = model.createIfcShapeRepresentation(body, "Body", "SweptSolid", [solid])
     ent.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
+    if properties:
+      _attach_pset(ent, f"Pset_{cls.replace('Ifc', '')}Common", properties)
     return ent
 
   created_boxes = 0
   for box in spec.get("boxes") or []:
-    add_box_entity(str(box.get("name") or f"Box_{created_boxes}"), str(box.get("ifc_class") or "IfcBuildingElementProxy"), box["bbox_m"])
+    add_box_entity(
+        str(box.get("name") or f"Box_{created_boxes}"),
+        str(box.get("ifc_class") or "IfcBuildingElementProxy"),
+        box["bbox_m"],
+        storey_name=box.get("storey"),
+        properties=box.get("properties"),
+    )
     created_boxes += 1
 
   # Also emit any obstacles marked emit_ifc=True
@@ -405,7 +510,14 @@ def build_ifc4_model(
           "rack": "IfcFurniture",
           "sprinkler": "IfcFlowTerminal",
       }
-      add_box_entity(str(obs.get("name") or f"Obs_{created_boxes}"), cls_map.get(otype, "IfcBuildingElementProxy"), obs["bbox_m"])
+      cls = str(obs.get("ifc_class") or cls_map.get(otype, "IfcBuildingElementProxy"))
+      add_box_entity(
+          str(obs.get("name") or f"Obs_{created_boxes}"),
+          cls,
+          obs["bbox_m"],
+          storey_name=obs.get("storey"),
+          properties=obs.get("properties"),
+      )
       created_boxes += 1
 
   # Emit routed MEP segments with clean end-trimming (prevents false elbow self-clash) + DistributionPorts!
@@ -446,7 +558,7 @@ def build_ifc4_model(
       sp0 = (p0[0] + ax[0] * t0, p0[1] + ax[1] * t0, p0[2] + ax[2] * t0)
 
       seg = ifcopenshell.api.run("root.create_entity", model, ifc_class=ifc_cls, name=f"{rname}_S{idx+1}")
-      ifcopenshell.api.run("spatial.assign_container", model, products=[seg], relating_structure=storey)
+      ifcopenshell.api.run("spatial.assign_container", model, products=[seg], relating_structure=_resolve_storey(route.get("storey")))
 
       p_start = model.createIfcCartesianPoint(sp0)
       d_ax = model.createIfcDirection(ax)
@@ -465,6 +577,14 @@ def build_ifc4_model(
       solid = model.createIfcExtrudedAreaSolid(prof, origin_placement, z_dir, seg_len)
       rep = model.createIfcShapeRepresentation(body, "Body", "SweptSolid", [solid])
       seg.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
+      seg_props: dict[str, Any] = {
+          "SystemName": rname,
+          "SystemType": sys_kind,
+          "SegmentLength_m": round(seg_len, 4),
+          **({"NominalDiameter_m": float(diam)} if diam is not None else {"Width_m": float(width or 0.3), "Height_m": float(height or 0.2)}),
+          **(route.get("properties") or {}),
+      }
+      _attach_pset(seg, f"Pset_{ifc_cls.replace('Ifc', '')}Common", seg_props)
       created_segments += 1
 
       # Attach SINK (inlet) & SOURCE (outlet) IfcDistributionPorts and connect consecutive segments
@@ -543,21 +663,43 @@ def build(output_path: str = DEFAULT_OUTPUT) -> str:
     body = ifcopenshell.api.run("context.add_context", model, context_type="Model", context_identifier="Body", target_view="MODEL_VIEW", parent=ctx)
     site = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcSite", name="Site")
     bldg = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuilding", name="Building")
-    storey = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuildingStorey", name="Level_1")
     ifcopenshell.api.run("aggregate.assign_object", model, products=[site], relating_object=project)
     ifcopenshell.api.run("aggregate.assign_object", model, products=[bldg], relating_object=site)
-    ifcopenshell.api.run("aggregate.assign_object", model, products=[storey], relating_object=bldg)
+    storey_map = {{}}
+    default_storey = None
+    for st_s in (SPEC.get("storeys") or [{{"name": "Level_1", "elevation_m": 0.0}}]):
+        sname = str(st_s.get("name") or "Level_1")
+        st_ent = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcBuildingStorey", name=sname)
+        if st_s.get("elevation_m") is not None:
+            st_ent.Elevation = float(st_s["elevation_m"])
+        ifcopenshell.api.run("aggregate.assign_object", model, products=[st_ent], relating_object=bldg)
+        storey_map[sname] = st_ent
+        if default_storey is None:
+            default_storey = st_ent
+
+    def _get_storey(name):
+        return storey_map.get(name) or default_storey
+
+    def _add_pset(ent, pname, props):
+        clean = {{str(k): v for k, v in (props or {{}}).items() if v is not None}}
+        if not clean:
+            return
+        try:
+            ps = ifcopenshell.api.run("pset.add_pset", model, product=ent, name=pname)
+            ifcopenshell.api.run("pset.edit_pset", model, pset=ps, properties=clean)
+        except Exception:
+            pass
 
     zero_pt = model.createIfcCartesianPoint((0.0, 0.0, 0.0))
     z_dir = model.createIfcDirection((0.0, 0.0, 1.0))
     x_dir = model.createIfcDirection((1.0, 0.0, 0.0))
     origin = model.createIfcAxis2Placement3D(zero_pt, z_dir, x_dir)
 
-    def add_box(name, ifc_class, bbox):
+    def add_box(name, ifc_class, bbox, storey_name=None, properties=None):
         x0, y0, z0, x1, y1, z1 = [float(v) for v in bbox]
         dx, dy, dz = max(1e-3, abs(x1 - x0)), max(1e-3, abs(y1 - y0)), max(1e-3, abs(z1 - z0))
         ent = ifcopenshell.api.run("root.create_entity", model, ifc_class=ifc_class, name=name)
-        ifcopenshell.api.run("spatial.assign_container", model, products=[ent], relating_structure=storey)
+        ifcopenshell.api.run("spatial.assign_container", model, products=[ent], relating_structure=_get_storey(storey_name))
         ent.ObjectPlacement = model.createIfcLocalPlacement(
             None, model.createIfcAxis2Placement3D(model.createIfcCartesianPoint((0.5 * (x0 + x1), 0.5 * (y0 + y1), min(z0, z1))), z_dir, x_dir)
         )
@@ -565,17 +707,21 @@ def build(output_path: str = DEFAULT_OUTPUT) -> str:
         solid = model.createIfcExtrudedAreaSolid(prof, origin, z_dir, dz)
         rep = model.createIfcShapeRepresentation(body, "Body", "SweptSolid", [solid])
         ent.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
+        if properties:
+            _add_pset(ent, f"Pset_{{ifc_class.replace('Ifc', '')}}Common", properties)
 
     for i, b in enumerate(SPEC.get("boxes") or []):
-        add_box(str(b.get("name") or f"Box_{{i}}"), str(b.get("ifc_class") or "IfcBuildingElementProxy"), b["bbox_m"])
+        add_box(str(b.get("name") or f"Box_{{i}}"), str(b.get("ifc_class") or "IfcBuildingElementProxy"), b["bbox_m"], b.get("storey"), b.get("properties"))
     cls_map = {{"beam": "IfcBeam", "column": "IfcColumn", "wall": "IfcWall", "slab": "IfcSlab", "rack": "IfcFurniture", "sprinkler": "IfcFlowTerminal"}}
     for i, o in enumerate(SPEC.get("obstacles") or []):
         if o.get("emit_ifc"):
-            add_box(str(o.get("name") or f"Obs_{{i}}"), cls_map.get(str(o.get("type") or "").lower(), "IfcBuildingElementProxy"), o["bbox_m"])
+            cls = str(o.get("ifc_class") or cls_map.get(str(o.get("type") or "").lower(), "IfcBuildingElementProxy"))
+            add_box(str(o.get("name") or f"Obs_{{i}}"), cls, o["bbox_m"], o.get("storey"), o.get("properties"))
 
     for r in SPEC.get("solved_routes") or []:
         rname = str(r.get("name") or "Route")
-        ifc_cls = SYSTEM_TO_IFC.get(str(r.get("system") or "pipe").lower(), "IfcPipeSegment")
+        sys_kind = str(r.get("system") or "pipe").lower()
+        ifc_cls = SYSTEM_TO_IFC.get(sys_kind, "IfcPipeSegment")
         wps = r.get("waypoints") or []
         diam, width, height = r.get("diameter_m"), r.get("width_m"), r.get("height_m")
         trim_end = max(0.004, float(diam) * 0.52) if diam is not None else max(0.004, max(float(width or 0.3), float(height or 0.2)) * 0.52)
@@ -594,7 +740,7 @@ def build(output_path: str = DEFAULT_OUTPUT) -> str:
             seg_len = raw_len - t0 - t1
             sp0 = (p0[0] + ax[0] * t0, p0[1] + ax[1] * t0, p0[2] + ax[2] * t0)
             seg = ifcopenshell.api.run("root.create_entity", model, ifc_class=ifc_cls, name=f"{{rname}}_S{{idx+1}}")
-            ifcopenshell.api.run("spatial.assign_container", model, products=[seg], relating_structure=storey)
+            ifcopenshell.api.run("spatial.assign_container", model, products=[seg], relating_structure=_get_storey(r.get("storey")))
             seg.ObjectPlacement = model.createIfcLocalPlacement(
                 None, model.createIfcAxis2Placement3D(model.createIfcCartesianPoint(sp0), model.createIfcDirection(ax), model.createIfcDirection(ref))
             )
@@ -606,6 +752,13 @@ def build(output_path: str = DEFAULT_OUTPUT) -> str:
             solid = model.createIfcExtrudedAreaSolid(prof, origin, z_dir, seg_len)
             rep = model.createIfcShapeRepresentation(body, "Body", "SweptSolid", [solid])
             seg.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
+            _add_pset(seg, f"Pset_{{ifc_cls.replace('Ifc', '')}}Common", {{
+                "SystemName": rname,
+                "SystemType": sys_kind,
+                "SegmentLength_m": round(seg_len, 4),
+                **({{"NominalDiameter_m": float(diam)}} if diam is not None else {{"Width_m": float(width or 0.3), "Height_m": float(height or 0.2)}}),
+                **(r.get("properties") or {{}}),
+            }})
             in_p = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcDistributionPort", name=f"{{rname}}_S{{idx+1}}_IN")
             in_p.FlowDirection = "SINK"
             out_p = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcDistributionPort", name=f"{{rname}}_S{{idx+1}}_OUT")
@@ -630,6 +783,8 @@ if __name__ == "__main__":
 def route_and_build_ifc(
     params: dict[str, Any],
     scratch_ifc_path: str,
+    *,
+    local_base_ifc_path: str | None = None,
 ) -> tuple[dict[str, Any], bytes | None, str | None]:
   """End-to-end 3D collision-free routing + IFC4 solid synthesis + immediate `audit_ifc` verification."""
   obstacles_raw = list(params.get("obstacles") or [])
@@ -637,6 +792,19 @@ def route_and_build_ifc(
   routes_raw = list(params.get("routes") or [])
   grid_step_m = float(params.get("grid_step_m") or 0.25)
   default_clearance = float(params.get("clearance_m") or 0.05)
+
+  # Optional automatic OpenCASCADE BRep obstacle extraction from an existing project IFC model!
+  imported_ifc_obstacles = 0
+  base_ifc = local_base_ifc_path or params.get("local_base_ifc_path")
+  if base_ifc and pathlib.Path(str(base_ifc)).exists():
+    imp_obs = extract_obstacles_from_ifc(
+        str(base_ifc),
+        include_classes=params.get("base_include_classes"),
+        skip_classes=params.get("base_skip_classes"),
+        emit_ifc=bool(params.get("emit_imported_obstacles", True)),
+    )
+    imported_ifc_obstacles = len(imp_obs)
+    obstacles_raw.extend(imp_obs)
 
   # Collect initial obstacle AABBs (obstacles + any structural/equipment boxes marked solid)
   active_obs: list[list[float]] = [
@@ -739,6 +907,7 @@ def route_and_build_ifc(
 
   full_spec = {
       "project_name": params.get("project_name") or "PLE_Engineering_Model",
+      "storeys": params.get("storeys") or [{"name": "Level_1", "elevation_m": 0.0}],
       "boxes": boxes_raw,
       "obstacles": obstacles_raw,
       "solved_routes": solved_routes,
@@ -759,10 +928,16 @@ def route_and_build_ifc(
       else None
   )
 
+  total_route_len = round(sum(float(rr.get("total_length_m") or 0.0) for rr in route_reports if rr.get("ok")), 4)
+  total_bends = sum(int(rr.get("bends") or 0) for rr in route_reports if rr.get("ok"))
+
   summary = {
       "ok": all(rr.get("ok") for rr in route_reports) and build_res.get("ok") and audit_res.get("ok"),
+      "imported_ifc_obstacles": imported_ifc_obstacles,
       "routes_solved": sum(1 for rr in route_reports if rr.get("ok")),
       "routes_total": len(route_reports),
+      "total_route_length_m": total_route_len,
+      "total_bends": total_bends,
       "route_reports": route_reports,
       "build": build_res,
       "self_audit": {

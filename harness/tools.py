@@ -161,13 +161,45 @@ TOOL_ROUTE_AND_BUILD_IFC = make_tool(
         "type": "object",
         "description": (
             "Routing & BIM spec: {project_name, grid_step_m, clearance_m, "
-            "obstacles: [{name, type, bbox_m: [x0,y0,z0,x1,y1,z1], emit_ifc}], "
-            "boxes: [{name, ifc_class, bbox_m, is_obstacle}], "
+            "base_ifc_path (optional existing container .ifc whose solid obstacles are auto-imported via OpenCASCADE), "
+            "emit_imported_obstacles (bool, default true), "
+            "storeys (optional [{name, elevation_m}]), "
+            "obstacles: [{name, type, bbox_m: [x0,y0,z0,x1,y1,z1], emit_ifc, storey, properties}], "
+            "boxes: [{name, ifc_class, bbox_m, is_obstacle, storey, properties}], "
             "routes: [{name, system (pipe|duct|cable_tray|conduit), start_xyz, end_xyz, "
-            "diameter_m OR width_m+height_m, clearance_m, z_band_m, waypoints (optional)}], "
+            "diameter_m OR width_m+height_m, clearance_m, z_band_m, storey, properties, waypoints (optional)}], "
             "output_ifc_path, output_py_path}."
         ),
     },
+)
+TOOL_AUDIT_DXF = make_tool(
+    "audit_dxf",
+    "Run deterministic CAD DXF QA in `/opt/harness` (ezdxf): syntax/version audit, "
+    "layer table, entity counts, block INSERT + ATTRIB extraction, exact 2D/3D "
+    "bounding box, zero-length line check, and text/callout search.",
+    ["path"],
+    path={"type": "string", "description": "Container path to the .dxf file."},
+    query={"type": "string", "description": "Optional case-insensitive text/block filter."},
+)
+TOOL_CALC_STRUCTURAL = make_tool(
+    "calc_structural",
+    "Run deterministic Structural, Geotechnical, and Hydraulic verification in "
+    "`/opt/harness` (SciPy): beam V/M/deflection + DCR, ASCE 7 diaphragm shear & "
+    "chord forces, Terzaghi/Meyerhof bearing + multi-layer 1D consolidation "
+    "settlement, Manning open-channel/spillway weir flow, and Colebrook-White / "
+    "Hazen-Williams pipe hydraulics + pump power.",
+    ["action", "params"],
+    action={
+        "type": "string",
+        "enum": [
+            "beam_check",
+            "diaphragm_shear",
+            "footing_settlement",
+            "open_channel_flow",
+            "pipe_hydraulics",
+        ],
+    },
+    params={"type": "object", "description": "Parameters for the selected action."},
 )
 TOOL_INSPECT_DRAWING = make_tool(
     "inspect_drawing",
@@ -349,8 +381,10 @@ class ToolRouter:
       tools.extend([
           TOOL_AUDIT_IFC,
           TOOL_ROUTE_AND_BUILD_IFC,
+          TOOL_AUDIT_DXF,
           TOOL_CALC_THERMAL,
           TOOL_CALC_ELECTRICAL,
+          TOOL_CALC_STRUCTURAL,
           TOOL_UNIT_CHECK,
       ])
     if self.enable_blueprint_tool:
@@ -374,8 +408,10 @@ class ToolRouter:
     if self.enable_eng_tools:
       tools.extend([
           TOOL_AUDIT_IFC,
+          TOOL_AUDIT_DXF,
           TOOL_CALC_THERMAL,
           TOOL_CALC_ELECTRICAL,
+          TOOL_CALC_STRUCTURAL,
           TOOL_UNIT_CHECK,
       ])
     if self.enable_blueprint_tool:
@@ -516,6 +552,9 @@ class ToolRouter:
           return "error: route_and_build_ifc is forbidden in read-only Auditor mode", None
         return await self._run_route_and_build_ifc(args), None
 
+      if name == "audit_dxf":
+        return await self._run_audit_dxf(args), None
+
       if name == "inspect_drawing":
         return await self._run_inspect_drawing(args)
 
@@ -524,6 +563,9 @@ class ToolRouter:
 
       if name == "calc_electrical":
         return self._run_calc_electrical(args), None
+
+      if name == "calc_structural":
+        return self._run_calc_structural(args), None
 
       if name == "unit_check":
         return self._run_unit_check(args), None
@@ -571,8 +613,16 @@ class ToolRouter:
       return f"error: ifc_builder module unavailable ({exc})"
     params = args.get("params") if isinstance(args.get("params"), dict) else args
     scratch_ifc = self.state.scratch_dir / f"built_{hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()[:10]}.ifc"
+    mirrored_base = None
     try:
-      summary, ifc_bytes, py_source = mod.route_and_build_ifc(params, str(scratch_ifc))
+      base_ref = params.get("base_ifc_path")
+      if base_ref:
+        mirrored_base = await self._mirror_to_scratch(str(base_ref))
+      summary, ifc_bytes, py_source = mod.route_and_build_ifc(
+          params,
+          str(scratch_ifc),
+          local_base_ifc_path=str(mirrored_base) if mirrored_base else None,
+      )
       written: list[str] = []
       out_ifc = params.get("output_ifc_path")
       if out_ifc and ifc_bytes is not None:
@@ -588,6 +638,26 @@ class ToolRouter:
     finally:
       if scratch_ifc.exists():
         scratch_ifc.unlink(missing_ok=True)
+      if mirrored_base and mirrored_base.exists():
+        mirrored_base.unlink(missing_ok=True)
+      gc.collect()
+
+  async def _run_audit_dxf(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import audit_dxf as mod
+    except ImportError as exc:
+      return f"error: audit_dxf module unavailable ({exc})"
+    local_path = None
+    try:
+      local_path = await self._mirror_to_scratch(str(args["path"]))
+      result = mod.audit_dxf_file(
+          str(local_path),
+          query=str(args.get("query") or ""),
+      )
+      return clip(json.dumps(result, indent=2, ensure_ascii=False), 20_000)
+    finally:
+      if local_path and local_path.exists():
+        local_path.unlink(missing_ok=True)
       gc.collect()
 
   async def _run_audit_ifc(self, args: dict[str, Any]) -> str:
@@ -663,6 +733,14 @@ class ToolRouter:
     except ImportError as exc:
       return f"error: audit_electrical unavailable ({exc})"
     res = mod.run_electrical_action(str(args["action"]), args.get("params") or {})
+    return clip(json.dumps(res, indent=2, ensure_ascii=False), 16_000)
+
+  def _run_calc_structural(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import audit_structural as mod
+    except ImportError as exc:
+      return f"error: audit_structural unavailable ({exc})"
+    res = mod.run_structural_action(str(args["action"]), args.get("params") or {})
     return clip(json.dumps(res, indent=2, ensure_ascii=False), 16_000)
 
   def _run_unit_check(self, args: dict[str, Any]) -> str:
