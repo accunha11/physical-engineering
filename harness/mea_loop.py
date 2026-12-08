@@ -143,7 +143,7 @@ Engineering Execution Discipline:
 3. EXACT SCHEMA & FORMAT COMPLIANCE (ZERO UNFORCED PARSE FAILURES): Before writing any `.json`, `.csv`, `.xlsx`, `.dxf`, `.ifc`, or `.zip` deliverable, re-read EVERY schema requirement, exact filename, exact JSON key name, exact CSV header, and exact archive layout from the task prompt and any starter/template files. Run a self-check script confirming valid JSON/CSV/ZIP parsing, zero NaN/Inf/null values, zero Excel formula errors (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#N/A`), and 100% key/header agreement.
 4. DETERMINISTIC PARAMETRIC OPTIMIZATION & FAST PACKAGING: On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum. Save solved numerical results to `/tmp/solved_results.json` FIRST so formatting/packaging scripts run in <1s without re-running long simulations!
 5. REAL 3D IFC4 GEOMETRY & RASTER BLUEPRINTS:
-   - Whenever authoring an `.ifc` model (or Python script that generates `.ifc`), ALWAYS create genuine 3D solid geometry (`IfcExtrudedAreaSolid` / `ifcopenshell.api.geometry` with valid `IfcGeometricRepresentationContext` and `IfcAxis2Placement3D`) — NEVER emit metadata-only IFC entities with zero geometry! Run `audit_ifc` immediately after generating any `.ifc` and verify `tessellated_elements > 0`, `schema_error_count == 0`, and `clash_count == 0`.
+   - Whenever authoring an `.ifc` model or clash-free 3D MEP routing (pipes, ducts, cable trays, structural grids, site models), prefer `route_and_build_ifc` to solve exact Minkowski-inflated 3D A* orthogonal routes around obstacles, synthesize buildingSMART-valid 3D `IfcExtrudedAreaSolid` geometry + `IfcDistributionPort` connectivity, auto-audit zero clashes, and write both `.ifc` and self-contained `solution.py` directly! If writing custom `ifcopenshell` code manually, ALWAYS create real 3D solid geometry (`IfcExtrudedAreaSolid` with valid `IfcGeometricRepresentationContext`) and run `audit_ifc` immediately to confirm `tessellated_elements > 0`, `schema_error_count == 0`, and `clash_count == 0`.
    - For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet (plus targeted `mode='crop'` on critical callouts) and save extracted coordinates into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc pixel scripts without producing an end-to-end deliverable first!
 6. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic tools (`read_document`, `audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`).
 7. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
@@ -853,6 +853,12 @@ async def _run_executor(
         target_p = str(args.get("path") or "")
         if target_p and not target_p.startswith("/tmp/"):
           wrote_deliverable = True
+      elif call["name"] == "route_and_build_ifc" and isinstance(args, dict):
+        p_obj = args.get("params") if isinstance(args.get("params"), dict) else args
+        for k in ("output_ifc_path", "output_py_path"):
+          tp = str(p_obj.get(k) or "")
+          if tp and not tp.startswith("/tmp/"):
+            wrote_deliverable = True
       if isinstance(args, dict):
         result_text, img_blocks = await router.execute(
             call["name"], args, read_only=False

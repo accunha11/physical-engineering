@@ -149,6 +149,26 @@ TOOL_AUDIT_IFC = make_tool(
     clearance_m={"type": "number", "description": "Minimum clearance tolerance in meters (default 0.0)."},
     check_schema={"type": "boolean", "description": "Run schema/Where-Rule validation (default true)."},
 )
+TOOL_ROUTE_AND_BUILD_IFC = make_tool(
+    "route_and_build_ifc",
+    "Deterministically route 3D collision-free orthogonal MEP runs (pipes, ducts, "
+    "cable trays, conduits) via Minkowski-inflated 3D A* around structural/equipment "
+    "obstacles, synthesize a schema-valid 3D solid IFC4 model (IfcExtrudedAreaSolid + "
+    "IfcDistributionPort connectivity), run immediate `audit_ifc` self-verification, "
+    "and write the `.ifc` model and/or self-contained `solution.py` directly into the task container.",
+    ["params"],
+    params={
+        "type": "object",
+        "description": (
+            "Routing & BIM spec: {project_name, grid_step_m, clearance_m, "
+            "obstacles: [{name, type, bbox_m: [x0,y0,z0,x1,y1,z1], emit_ifc}], "
+            "boxes: [{name, ifc_class, bbox_m, is_obstacle}], "
+            "routes: [{name, system (pipe|duct|cable_tray|conduit), start_xyz, end_xyz, "
+            "diameter_m OR width_m+height_m, clearance_m, z_band_m, waypoints (optional)}], "
+            "output_ifc_path, output_py_path}."
+        ),
+    },
+)
 TOOL_INSPECT_DRAWING = make_tool(
     "inspect_drawing",
     "Inspect engineering drawings (PDF, DXF, PNG, JPG, TIF) via coordinate-primed "
@@ -326,7 +346,13 @@ class ToolRouter:
         TOOL_READ_LOCAL_STATE,
     ]
     if self.enable_eng_tools:
-      tools.extend([TOOL_AUDIT_IFC, TOOL_CALC_THERMAL, TOOL_CALC_ELECTRICAL, TOOL_UNIT_CHECK])
+      tools.extend([
+          TOOL_AUDIT_IFC,
+          TOOL_ROUTE_AND_BUILD_IFC,
+          TOOL_CALC_THERMAL,
+          TOOL_CALC_ELECTRICAL,
+          TOOL_UNIT_CHECK,
+      ])
     if self.enable_blueprint_tool:
       tools.append(TOOL_INSPECT_DRAWING)
     if self.mcp_map:
@@ -346,7 +372,12 @@ class ToolRouter:
         TOOL_SUBMIT_AUDIT,
     ]
     if self.enable_eng_tools:
-      tools.extend([TOOL_AUDIT_IFC, TOOL_CALC_THERMAL, TOOL_CALC_ELECTRICAL, TOOL_UNIT_CHECK])
+      tools.extend([
+          TOOL_AUDIT_IFC,
+          TOOL_CALC_THERMAL,
+          TOOL_CALC_ELECTRICAL,
+          TOOL_UNIT_CHECK,
+      ])
     if self.enable_blueprint_tool:
       tools.append(TOOL_INSPECT_DRAWING)
     if self.mcp_map:
@@ -480,6 +511,11 @@ class ToolRouter:
       if name == "audit_ifc":
         return await self._run_audit_ifc(args), None
 
+      if name == "route_and_build_ifc":
+        if read_only:
+          return "error: route_and_build_ifc is forbidden in read-only Auditor mode", None
+        return await self._run_route_and_build_ifc(args), None
+
       if name == "inspect_drawing":
         return await self._run_inspect_drawing(args)
 
@@ -527,6 +563,32 @@ class ToolRouter:
     if read_only and MUTATING_TOOL_RE.search(raw_name):
       return f"error: mutating MCP tool '{name}' is blocked in read-only Auditor mode"
     return await srv.call_text(raw_name, arguments)
+
+  async def _run_route_and_build_ifc(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import ifc_builder as mod
+    except ImportError as exc:
+      return f"error: ifc_builder module unavailable ({exc})"
+    params = args.get("params") if isinstance(args.get("params"), dict) else args
+    scratch_ifc = self.state.scratch_dir / f"built_{hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()[:10]}.ifc"
+    try:
+      summary, ifc_bytes, py_source = mod.route_and_build_ifc(params, str(scratch_ifc))
+      written: list[str] = []
+      out_ifc = params.get("output_ifc_path")
+      if out_ifc and ifc_bytes is not None:
+        ifc_text = ifc_bytes.decode("utf-8", "replace")
+        sz = await self.session.write_file(str(out_ifc), ifc_text)
+        written.append(f"{out_ifc} ({sz:,} bytes)")
+      out_py = params.get("output_py_path")
+      if out_py and py_source is not None:
+        sz = await self.session.write_file(str(out_py), sanitize_utf8(py_source))
+        written.append(f"{out_py} ({sz:,} bytes)")
+      summary["written_to_container"] = written
+      return clip(json.dumps(summary, indent=2, ensure_ascii=False), 20_000)
+    finally:
+      if scratch_ifc.exists():
+        scratch_ifc.unlink(missing_ok=True)
+      gc.collect()
 
   async def _run_audit_ifc(self, args: dict[str, Any]) -> str:
     try:

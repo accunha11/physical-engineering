@@ -1,6 +1,6 @@
-# Manage–Execute–Audit (MEA v6.2) Agent Harness for Physical-Engineering's Last Exam (PLE)
+# Manage–Execute–Audit (MEA v6.3) Agent Harness for Physical-Engineering's Last Exam (PLE)
 
-An open-source, verification-first multi-role agent harness built for Google's **Physical-Engineering's Last Exam (PLE)** competition. MEA v6.2 combines **cache-preserving persistent execution** across repair rounds (**88–93% prompt-cache hit rates**), a **zero-token deterministic structural/schema/formula/IFC validator**, a **100% fresh Blind Read-Only PE Auditor** with **Dual Recall + Precision constraint-register gating**, **Step-0 MCP harvesting** (48 direct tools), and pre-bundled deterministic engineering & vision tools (`/opt/harness`).
+An open-source, verification-first multi-role agent harness built for Google's **Physical-Engineering's Last Exam (PLE)** competition. MEA v6.3 combines **cache-preserving persistent execution** across repair rounds (**88–93% prompt-cache hit rates**), a **zero-token deterministic structural/schema/formula/IFC validator**, a **100% fresh Blind Read-Only PE Auditor** with **Dual Recall + Precision constraint-register gating**, **Step-0 MCP harvesting** (48 direct tools), and pre-bundled deterministic engineering & vision tools (`/opt/harness`), including a **3D Minkowski-inflated orthogonal A\* MEP router & IFC4 solid geometry synthesizer** (`ifc_builder.py`) paired with an **exact OpenCASCADE BRep clash/clearance auditor** (`audit_ifc.py`).
 
 ---
 
@@ -30,7 +30,7 @@ Evaluated across **all 29 public dev tasks** on two distinct model families (**2
 - `submission.yaml` — Stage 2 harness specification (`google-cloud/gemini-4-neon`, `MULTIMODAL_IMAGES="1"`, `MAX_OUTPUT_TOKENS="32000"`, `COMPACT_AT_TOKENS="350000"`, `HARD_MAX_TASK_USD="0"`).
 - `serve.py` & `taskbridge.py` — WebSocket TaskBridge server binding the dual-container contract.
 - `requirements.txt` — Pre-bundled deterministic engineering & vision stack (`ifcopenshell`, `CoolProp`, `ezdxf`, `pymupdf`, `rapidocr-onnxruntime`, `pint`, `openpyxl`, `python-docx`, `scipy`).
-- `harness/` — Full MEA v6.2 implementation (`mea_loop.py`, `triage.py`, `state.py`, `tools.py`, `llm_client.py`, `engineering/*`).
+- `harness/` — Full MEA v6.3 implementation (`mea_loop.py`, `triage.py`, `state.py`, `tools.py`, `llm_client.py`, `engineering/{audit_ifc,ifc_builder,blueprint_tool,doc_reader,audit_thermal,audit_electrical,unit_guard}.py`).
 - `artifacts/` — Unpacked dev-set deliverables exported via `eval/run.py` on `google-cloud/glm-5.2` (**27/29 usable tasks**, 198 MiB, 615 files).
 - `LICENSE` — MIT License.
 
