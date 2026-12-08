@@ -1,11 +1,11 @@
 {
   "format": 1,
   "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-  "created": "2026-12-07T23:50:02Z",
+  "created": "2026-12-08T19:13:50Z",
   "harness": {
     "name": "ple-mea-harness",
     "model_api": "google-cloud/glm-5.2",
-    "tree": "1efca2d2066316a728872092c5dea0c515f3566d8817d56e4de7e553a84a92b8",
+    "tree": "db4cfcad221beff663c1214e4b35f48b0b4862c076ae9ae4b1da6cffd4395123",
     "files": {
       ".gitattributes": "100644 ca84e94d66eddc1db8503543dca032199619a0c8",
       ".gitignore": "100644 e7c943c410e51c9d2220c0b25dc53bf491bafb58",
@@ -20,7 +20,7 @@
       "harness/engineering/doc_reader.py": "100644 cff11956360eb1456ac572db3811860fc1a461eb",
       "harness/engineering/unit_guard.py": "100644 dadf0e0ffb949ff0b8317892360e554d009dcfd5",
       "harness/llm_client.py": "100644 9678407dac90804004d320f9e0cb033db29f49de",
-      "harness/mea_loop.py": "100644 b67a1a649371a59feccf8aeb43f1d716bae907cd",
+      "harness/mea_loop.py": "100644 20f5e684bddbb317cccce66aabf3c81dde9f2c41",
       "harness/state.py": "100644 013e5b8efcd41c34ec750623eda89daca07928ef",
       "harness/tools.py": "100644 768078eca9ef77e081b3c643a4564f5e3734b734",
       "harness/triage.py": "100644 45732ecb8eb8de8481c7fe30e2e6b8b49227e2bf",
@@ -29,7 +29,7 @@
       "submission.yaml": "100644 7247dfbf39e839a1ffe6081e2686f265fbe5d7ef",
       "taskbridge.py": "100644 26cc3d6cf8dbcaed859731ce9a6881f4ca8bfe40"
     },
-    "commit": "92b1d1ee702777f5c4d779c3bc521bf6e475c4d9",
+    "commit": "6cc8bd3ed8edb1853d8c7ed8f676459a57b7e86e",
     "dirty": false
   },
   "tasks": {
@@ -899,27 +899,13 @@
       "deleted": [],
       "skipped": []
     },
-    "data-hall-mep-routing-offset": {
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-      "run": "v62-offset-glm52",
-      "trial": "data-hall-mep-routing-offset__htANrRp",
-      "ended": "ok",
-      "reward": 0.0,
-      "tree": "db4cfcad221beff663c1214e4b35f48b0b4862c076ae9ae4b1da6cffd4395123",
-      "files": {
-        "app/files/dc_model__hall_seed005_d100__mep_routing/output/solution.py": "7cd9642b18a8d5cc5843851b7cad3c105b772cd3"
-      },
-      "final_message": "8bf047265d7d60d25243acce05722d97cddb3fd3",
-      "deleted": [],
-      "skipped": []
-    },
     "seismic-diaphragm-shear": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "run": "v61-slice6",
       "trial": "seismic-diaphragm-shear__eiwUba8",
       "ended": "ok",
       "reward": 0.218487,
       "tree": "1efca2d2066316a728872092c5dea0c515f3566d8817d56e4de7e553a84a92b8",
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "files": {
         "filesystem/final_batch4__structural_task6_seismic_diaphragm_shear__blind/output/submission.zip": "b43284effe13c2253d527d932042549c290e7578"
       },
@@ -928,16 +914,30 @@
       "skipped": []
     },
     "wind-diaphragm-shear": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "run": "v61-slice6",
       "trial": "wind-diaphragm-shear__9YwogDx",
       "ended": "ok",
       "reward": 0.152381,
       "tree": "1efca2d2066316a728872092c5dea0c515f3566d8817d56e4de7e553a84a92b8",
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "files": {
         "filesystem/final_batch4__structural_task5_wind_diaphragm_shear__blind/output/submission.zip": "0960067d93d6e5e02afe723ae372e4b5030600bb"
       },
       "final_message": "f241faa1a43f94c62a5e5b54c80a28aab1f17c16",
+      "deleted": [],
+      "skipped": []
+    },
+    "data-hall-mep-routing-offset": {
+      "run": "v62-offset-glm52",
+      "trial": "data-hall-mep-routing-offset__htANrRp",
+      "ended": "ok",
+      "reward": 0.0,
+      "tree": "db4cfcad221beff663c1214e4b35f48b0b4862c076ae9ae4b1da6cffd4395123",
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "files": {
+        "app/files/dc_model__hall_seed005_d100__mep_routing/output/solution.py": "7cd9642b18a8d5cc5843851b7cad3c105b772cd3"
+      },
+      "final_message": "8bf047265d7d60d25243acce05722d97cddb3fd3",
       "deleted": [],
       "skipped": []
     }

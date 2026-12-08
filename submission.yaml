@@ -1,8 +1,10 @@
 name: ple-mea-harness
-# Stage 2 Evaluation Model: google-cloud/gemini-4-neon (1M multimodal context, 95% cache discount).
-# Local dev artifacts/ in this repo were exported by eval/run.py running google-cloud/glm-5.2
-# with JUDGE_MODEL=glm-5.2-judge (un-upgraded $300 GCP trial — $0 real spend).
-# Switching model_api for Stage 2 after generating local dev artifacts is explicitly permitted by Kaggle PLE rules.
+# Stage 2 Evaluation Model: google-cloud/gemini-4-neon (#1 PLE model, 1M multimodal context, 95% cache discount).
+# HARD_MAX_TASK_USD is set to "0" on Stage 2 so verification-driven early exit and the 6-hour time_left()
+# watchdog govern completion cleanly without ever aborting a winning run mid-packaging; MAX_TASK_USD ("20.00")
+# serves strictly as the soft gate for optional Best-of-N extra optimization rounds.
+# Local dev artifacts/ (27/29 usable) were exported via eval/run.py on google-cloud/glm-5.2 (JUDGE_MODEL=glm-5.2-judge);
+# switching model_api for Stage 2 after generating local dev artifacts is explicitly permitted by Kaggle PLE rules.
 model_api: google-cloud/gemini-4-neon
 install: >-
   uv venv --python 3.12 /opt/harness/venv
