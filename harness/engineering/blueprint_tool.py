@@ -448,41 +448,73 @@ def _crop_dxf_region(
   ]
   matched.sort(key=lambda t: (-round(t[1], 2), t[0]))
 
-  # Render crisp 24-bit color-coded RGB wireframe preview with world-coordinate border ticks
+  # Render crisp 24-bit color-coded RGB CAD preview: prefer ezdxf.addons.drawing (Matplotlib Agg)
+  # for true hatches, dimensions, blocks & lineweights; fall back cleanly to our fast PIL wireframe!
   w_px, h_px = 1280, 960
-  img = Image.new("RGB", (w_px, h_px), (255, 255, 255))
-  draw = ImageDraw.Draw(img)
-  cw = max(1e-6, wx1 - wx0)
-  ch = max(1e-6, wy_top - wy_bot)
-  # Preserve uniform aspect ratio so circles stay circular & geometry isn't distorted
-  scale = min((w_px - 80) / cw, (h_px - 80) / ch)
-  off_x = (w_px - cw * scale) * 0.5
-  off_y = (h_px - ch * scale) * 0.5
+  img = None
+  render_engine = "pil_wireframe"
+  try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from ezdxf.addons.drawing import Frontend, RenderContext
+    from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
 
-  def _to_px(x: float, y: float) -> tuple[int, int]:
-    return int(off_x + (x - wx0) * scale), int(off_y + (wy_top - y) * scale)
+    fig = plt.figure(figsize=(10.0, 7.5), dpi=128)
+    ax = fig.add_axes([0.03, 0.04, 0.94, 0.93])
+    ax.set_facecolor("white")
+    fig.patch.set_facecolor("white")
+    ctx = RenderContext(doc)
+    out_backend = MatplotlibBackend(ax)
+    Frontend(ctx, out_backend).draw_layout(msp, finalize=True)
+    ax.set_xlim(wx0 - pad_x, wx1 + pad_x)
+    ax.set_ylim(wy_bot - pad_y, wy_top + pad_y)
+    ax.set_aspect("equal", adjustable="box")
+    ax.axis("off")
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=128, facecolor="white")
+    plt.close(fig)
+    buf.seek(0)
+    img = Image.open(buf).convert("RGB")
+    w_px, h_px = img.size
+    draw = ImageDraw.Draw(img)
+    render_engine = "ezdxf_matplotlib_hq"
+  except Exception:
+    img = None
 
-  for sx, sy, ex, ey, layer in segments[:8000]:
-    if max(sx, ex) < wx0 - pad_x or min(sx, ex) > wx1 + pad_x:
-      continue
-    if max(sy, ey) < wy_bot - pad_y or min(sy, ey) > wy_top + pad_y:
-      continue
-    draw.line([_to_px(sx, sy), _to_px(ex, ey)], fill=_layer_color(layer), width=2)
+  if img is None:
+    img = Image.new("RGB", (w_px, h_px), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    cw = max(1e-6, wx1 - wx0)
+    ch = max(1e-6, wy_top - wy_bot)
+    scale = min((w_px - 80) / cw, (h_px - 80) / ch)
+    off_x = (w_px - cw * scale) * 0.5
+    off_y = (h_px - ch * scale) * 0.5
 
-  for cx, cy, r, layer in circles[:2000]:
-    if cx + r < wx0 - pad_x or cx - r > wx1 + pad_x or cy + r < wy_bot - pad_y or cy - r > wy_top + pad_y:
-      continue
-    p0 = _to_px(cx - r, cy + r)
-    p1 = _to_px(cx + r, cy - r)
-    draw.ellipse([min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1])], outline=_layer_color(layer), width=2)
+    def _to_px(x: float, y: float) -> tuple[int, int]:
+      return int(off_x + (x - wx0) * scale), int(off_y + (wy_top - y) * scale)
 
-  for x, y, _, _, txt in matched[:140]:
-    px, py = _to_px(x, y)
-    draw.text((max(4, min(w_px - 50, px)), max(18, min(h_px - 18, py))), txt[:48], fill=(0, 60, 180))
+    for sx, sy, ex, ey, layer in segments[:8000]:
+      if max(sx, ex) < wx0 - pad_x or min(sx, ex) > wx1 + pad_x:
+        continue
+      if max(sy, ey) < wy_bot - pad_y or min(sy, ey) > wy_top + pad_y:
+        continue
+      draw.line([_to_px(sx, sy), _to_px(ex, ey)], fill=_layer_color(layer), width=2)
+
+    for cx, cy, r, layer in circles[:2000]:
+      if cx + r < wx0 - pad_x or cx - r > wx1 + pad_x or cy + r < wy_bot - pad_y or cy - r > wy_top + pad_y:
+        continue
+      p0 = _to_px(cx - r, cy + r)
+      p1 = _to_px(cx + r, cy - r)
+      draw.ellipse([min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1])], outline=_layer_color(layer), width=2)
+
+    for x, y, _, _, txt in matched[:140]:
+      px, py = _to_px(x, y)
+      draw.text((max(4, min(w_px - 50, px)), max(18, min(h_px - 18, py))), txt[:48], fill=(0, 60, 180))
 
   # World-unit coordinate legend strip along bottom edge
   draw.rectangle([0, h_px - 22, w_px, h_px], fill=(241, 245, 249))
-  draw.text((8, h_px - 17), f"CAD World Window: X=[{wx0:.2f}, {wx1:.2f}] | Y=[{wy_bot:.2f}, {wy_top:.2f}] (uniform scale)", fill=(15, 23, 42))
+  draw.text((8, h_px - 17), f"CAD World Window ({render_engine}): X=[{wx0:.2f}, {wx1:.2f}] | Y=[{wy_bot:.2f}, {wy_top:.2f}]", fill=(15, 23, 42))
 
   gridded = _overlay_alphanumeric_grid(img, (x0, y0, x1, y1))
   png_bytes, final_size = _encode_rgb_png(gridded, max_bytes)
@@ -491,14 +523,120 @@ def _crop_dxf_region(
       for (x, y, layer, etype, txt) in matched[:140]
   ]
   summary = (
-      f"Cropped DXF drawing bbox_norm={[round(x0,3), round(y0,3), round(x1,3), round(y1,3)]} "
+      f"Cropped DXF drawing ({render_engine}) bbox_norm={[round(x0,3), round(y0,3), round(x1,3), round(y1,3)]} "
       f"(world X=[{wx0:.2f},{wx1:.2f}], Y=[{wy_bot:.2f},{wy_top:.2f}]) -> "
-      f"{final_size[0]}x{final_size[1]}px color-coded RGB wireframe ({len(png_bytes):,} bytes).\n"
+      f"{final_size[0]}x{final_size[1]}px color-coded RGB render ({len(png_bytes):,} bytes).\n"
       f"Entities inside crop ({len(matched)} matched of {len(texts)} total text/block items):\n"
       + ("\n".join(lines)[:4500] if lines else "(no text/block entities inside this crop; try mode='index' or wider bbox_norm)")
   )
   gc.collect()
   return summary, png_bytes
+
+
+def extract_auto_tiles(
+    path: str,
+    *,
+    page: int = 1,
+    cols: int = 2,
+    rows: int = 2,
+    overlap: float = 0.06,
+    query: str = "",
+) -> dict[str, Any]:
+  """Splits dense PDF/PNG/DXF drawings into overlapping tiles with per-tile coordinate-primed OCR/text.
+
+  Enables deterministic double-read visual grounding: the agent sees dense small-font
+  callouts per quadrant along with exact `bbox_norm` coordinates to pass into
+  `inspect_drawing(mode='crop')` for high-DPI visual double-checking.
+  """
+  cols = max(1, min(4, int(cols)))
+  rows = max(1, min(4, int(rows)))
+  ext = pathlib.Path(path).suffix.lower()
+  tiles: list[dict[str, Any]] = []
+
+  def _tile_bounds(c: int, r: int) -> tuple[float, float, float, float]:
+    x0 = max(0.0, c / cols - (overlap if c > 0 else 0.0))
+    y0 = max(0.0, r / rows - (overlap if r > 0 else 0.0))
+    x1 = min(1.0, (c + 1) / cols + (overlap if c + 1 < cols else 0.0))
+    y1 = min(1.0, (r + 1) / rows + (overlap if r + 1 < rows else 0.0))
+    return (round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4))
+
+  if ext in RASTER_EXTS:
+    with Image.open(path) as img:
+      w, h = img.size
+      for r in range(rows):
+        for c in range(cols):
+          bn = _tile_bounds(c, r)
+          crop = img.crop((int(bn[0] * w), int(bn[1] * h), int(bn[2] * w), int(bn[3] * h)))
+          items = _ocr_pil_image(crop, origin_norm=bn, query=query, max_dim=1800)
+          tiles.append({
+              "tile": f"R{r+1}C{c+1}",
+              "bbox_norm": list(bn),
+              "item_count": len(items),
+              "items": items[:40],
+          })
+    gc.collect()
+    return {"ok": True, "format": ext.lstrip("."), "grid": [rows, cols], "tiles": tiles}
+
+  if ext == ".dxf":
+    idx = _extract_dxf_index(path, query=query)
+    if not idx.get("ok") or not idx.get("text_bounds"):
+      return {"ok": True, "format": "dxf", "grid": [rows, cols], "tiles": [], "index": idx}
+    b = idx["text_bounds"]
+    min_x, min_y = b["min_xy"]
+    max_x, max_y = b["max_xy"]
+    sx, sy = max(1e-6, max_x - min_x), max(1e-6, max_y - min_y)
+    for r in range(rows):
+      for c in range(cols):
+        bn = _tile_bounds(c, r)
+        wx0, wx1 = min_x + bn[0] * sx, min_x + bn[2] * sx
+        wy_top, wy_bot = max_y - bn[1] * sy, max_y - bn[3] * sy
+        matched = [
+            it for it in idx["items"]
+            if wx0 <= it["xy"][0] <= wx1 and wy_bot <= it["xy"][1] <= wy_top
+        ]
+        tiles.append({
+            "tile": f"R{r+1}C{c+1}",
+            "bbox_norm": list(bn),
+            "item_count": len(matched),
+            "items": matched[:40],
+        })
+    return {"ok": True, "format": "dxf", "grid": [rows, cols], "tiles": tiles}
+
+  # PDF (vector or scanned)
+  doc = fitz.open(path)
+  try:
+    p_idx = max(0, min(len(doc) - 1, page - 1))
+    pg = doc[p_idx]
+    w, h = float(pg.rect.width or 1.0), float(pg.rect.height or 1.0)
+    q = query.strip().lower()
+    for r in range(rows):
+      for c in range(cols):
+        bn = _tile_bounds(c, r)
+        clip = fitz.Rect(bn[0] * w, bn[1] * h, bn[2] * w, bn[3] * h)
+        blocks = pg.get_text("blocks", clip=clip)
+        items = []
+        for bl in blocks:
+          txt = str(bl[4] or "").strip()
+          if not txt or (q and q not in txt.lower()):
+            continue
+          items.append({
+              "bbox_norm": [round(bl[0] / w, 4), round(bl[1] / h, 4), round(bl[2] / w, 4), round(bl[3] / h, 4)],
+              "text": txt[:200],
+          })
+        if not items and not q:
+          pix = pg.get_pixmap(matrix=fitz.Matrix(200 / 72.0, 200 / 72.0), clip=clip, alpha=False)
+          im = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+          items = _ocr_pil_image(im, origin_norm=bn, query=query, max_dim=1800)
+        tiles.append({
+            "tile": f"R{r+1}C{c+1}",
+            "bbox_norm": list(bn),
+            "item_count": len(items),
+            "items": items[:40],
+        })
+    return {"ok": True, "format": "pdf", "page": p_idx + 1, "total_pages": len(doc), "grid": [rows, cols], "tiles": tiles}
+  finally:
+    doc.close()
+    gc.collect()
 
 
 def render_grid_crop(

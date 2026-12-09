@@ -139,14 +139,14 @@ Engineering Execution Discipline:
 1. BUILD-FIRST, AUDIT-SECOND WORKFLOW (NEVER TIME OUT WITHOUT DELIVERABLES): Spend at most 15-20 turns extracting governing specs, schedules, drawings, and project rules into `/tmp/ple_work_notes.md`, THEN immediately write and run your modular Python builder script so a complete, non-empty, parseable set of ALL required deliverables exists on disk by mid-round! Do NOT spend 40+ turns reading every page of long reference standards before writing code — target the specific governing clauses/tables first, build a working solution, and use remaining turns + Repair Rounds to close any remaining gaps.
 2. DUAL RECALL + PRECISION CONSTRAINT REGISTER GATE: On ANY task requiring a `constraint_register` (`.csv` or `.xlsx`):
    - **High Recall:** Systematically capture every governing quantitative limit, code clause, siting/clearance/envelope rule, and conflict resolution from the project corpus with exact source filename/section citations (omitting a governing hard constraint forfeits credit even if the design passes it).
-   - **Strict Precision (target 1.00; precision < 0.60 VOIDS THE ENTIRE REGISTER!):** EVERY SINGLE ROW must trace directly to a real, verifiable requirement in a project file with exact schema columns/IDs. NEVER pad the register with vague prose, generic boilerplate, ungrounded guesses, or duplicate rows!
+   - **Strict Precision (target 1.00; precision < 0.60 VOIDS THE ENTIRE REGISTER!):** EVERY SINGLE ROW must trace directly to a real, verifiable requirement in a project file with exact schema columns/IDs. NEVER pad the register with vague prose, generic boilerplate, ungrounded guesses, or duplicate rows! Run `audit_register` on your constraint register before finishing to verify 0 duplicates, 0 boilerplate, and high verbatim corpus grounding!
 3. EXACT SCHEMA & FORMAT COMPLIANCE (ZERO UNFORCED PARSE FAILURES): Before writing any `.json`, `.csv`, `.xlsx`, `.dxf`, `.ifc`, or `.zip` deliverable, re-read EVERY schema requirement, exact filename, exact JSON key name, exact CSV header, and exact archive layout from the task prompt and any starter/template files. Run a self-check script confirming valid JSON/CSV/ZIP parsing, zero NaN/Inf/null values, zero Excel formula errors (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#N/A`), and 100% key/header agreement.
-4. DETERMINISTIC PARAMETRIC OPTIMIZATION & FAST PACKAGING: On sizing, equipment-selection, LCC, or routing optimization tasks, write a deterministic Python script that enumerates ALL feasible discrete vendor/catalog options, filters strictly by EVERY hard constraint (with margin), and selects the minimum-cost / maximum-NPV feasible optimum. Save solved numerical results to `/tmp/solved_results.json` FIRST so formatting/packaging scripts run in <1s without re-running long simulations!
-5. REAL 3D IFC4 GEOMETRY & RASTER BLUEPRINTS:
+4. GLOBAL DISCRETE OPTIMIZATION (OR-TOOLS MILP) & FAST PACKAGING: On sizing, equipment-selection, distinct-size standardization, LCC, or routing optimization tasks, use `solve_discrete_opt` (OR-Tools MILP/CP-SAT) or deterministic enumeration over ALL feasible discrete catalog options, filtering strictly by EVERY hard constraint (with margin) to guarantee the exact globally optimal compliant solution. Save solved numerical results to `/tmp/solved_results.json` FIRST so formatting/packaging scripts run in <1s without re-running long simulations!
+5. REAL 3D IFC4 GEOMETRY, HIGH-FIDELITY DXF & DOUBLE-READ BLUEPRINTS:
    - Whenever authoring an `.ifc` model or clash-free 3D MEP routing (pipes, ducts, cable trays, structural grids, site models), prefer `route_and_build_ifc` (pass `base_ifc_path` if an existing architectural/structural `.ifc` exists in the project folder so all structural obstacles are auto-imported via OpenCASCADE!) to solve exact Minkowski-inflated 3D A* orthogonal routes, synthesize buildingSMART-valid 3D `IfcExtrudedAreaSolid` geometry + `IfcDistributionPort` connectivity + `IfcPropertySet` metadata, auto-audit zero clashes, and write both `.ifc` and self-contained `solution.py` directly! If writing custom `ifcopenshell` code manually, ALWAYS create real 3D solid geometry (`IfcExtrudedAreaSolid` with valid `IfcGeometricRepresentationContext`) and run `audit_ifc` immediately to confirm `tessellated_elements > 0`, `schema_error_count == 0`, and `clash_count == 0`.
-   - For CAD `.dxf` drawings, use `audit_dxf` + `inspect_drawing(mode='crop')` to inspect color-coded geometry, layers, blocks/ATTRIBs, and world coordinates; always run `audit_dxf` on any `.dxf` deliverable you write.
-   - For raster blueprints (`.png`/`.jpg`), call `inspect_drawing(mode='index')` + `mode='zones'` ONCE per sheet (plus targeted `mode='crop'` on critical callouts) and save extracted coordinates into `/tmp/ple_work_notes.md` within the first 15 turns — NEVER spend >15 turns writing ad-hoc pixel scripts without producing an end-to-end deliverable first!
-6. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled deterministic tools (`read_document`, `audit_ifc`, `audit_dxf`, `calc_thermal`, `calc_electrical`, `calc_structural`, `unit_check`, `inspect_drawing`).
+   - For CAD `.dxf` drawings, use `audit_dxf` + `inspect_drawing(mode='crop')` (high-fidelity CAD render) to inspect geometry, layers, blocks/ATTRIBs, and world coordinates; always run `audit_dxf` on any `.dxf` deliverable you write.
+   - For dense or raster blueprints (`.png`/`.jpg`/`.pdf`), use `inspect_drawing(mode='index')` + `mode='zones'` (or `mode='auto_tiles'` for dense small-font callout sheets) and **double-read critical coordinates/dimensions** with a targeted zoomed `mode='crop'` before saving into `/tmp/ple_work_notes.md` within the first 15 turns!
+6. NEVER write placeholder values, dummy rows, stub sheets, or "TODO / Next Steps" into deliverables. Every number must be computed deterministically with Python (`bash` -> `python3`) or the bundled industrial tools (`read_document`, `audit_ifc`, `audit_dxf`, `audit_register`, `solve_discrete_opt`, `calc_thermal`, `calc_electrical` [NEC + pandapower AC load flow/short-circuit], `calc_structural` [beams/diaphragm/geotech/Manning/pipe hydraulics + anastruct 2D FEA + WNTR EPANET pipe networks], `unit_check`, `inspect_drawing`).
 7. ZERO-TOLERANCE RECONCILIATION & EXPLICIT DESIGN BASIS:
    - Check EVERY physical unit explicitly (SI and Imperial; watch for in vs ft factor-of-12, kW vs W, kips vs lbs, Pa vs psi, GPM vs CFS).
    - Ensure 100% numerical agreement across ALL deliverables (schedules, workbooks, CAD/IFC models, cost ledgers, and narrative summaries — recompute every total from raw schedule rows + unit price tables).
@@ -162,8 +162,8 @@ Your Mandatory Audit Protocol (be thorough AND efficient — consolidate checks 
 2. Check for disqualifying defects immediately:
    - Missing deliverable files, missing archive members, wrong filenames/paths, unreadable/corrupt `.xlsx`/`.docx`/`.pdf`/`.ifc`/`.dxf`/`.zip`, or ANY `STRUCTURAL_DEFECT` flagged by the Disk Probe (missing required JSON keys, wrong CSV headers, NaN/Inf values, Excel `#REF!`/`#DIV/0!`/`#VALUE!`/`#NAME?`/`#N/A` formula errors, Python syntax errors, or 0-geometry IFC files).
    - Placeholder text (`placeholder`, `TODO`, `TBD`, `N/A` where data is required, empty/header-only spreadsheets, zeroed-out schedules).
-3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `audit_dxf`, `calc_thermal`, `calc_electrical`, `calc_structural`, `unit_check`, `inspect_drawing`):
-   a) **Dual Recall + Precision Constraint Register Audit:** Check EVERY file in the Step-0 Project Manifest — did the deliverables AND any required `constraint_register` (`.csv`/`.xlsx`) capture EVERY governing hard/soft rule from EVERY spec, BOD, memo, drawing note, and vendor sheet (Recall), **AND** is EVERY single register row genuinely grounded in a real corpus citation with exact schema formatting and zero ungrounded padding/boilerplate/duplicates (Precision — remember precision < 0.60 voids the entire register!)? FAIL `overall_pass` if either recall OR precision is defective!
+3. Independently audit the FOUR Universal Hard-Gate Failure Modes using `verify_python` and deterministic tools (`audit_ifc`, `audit_dxf`, `audit_register`, `solve_discrete_opt`, `calc_thermal`, `calc_electrical`, `calc_structural`, `unit_check`, `inspect_drawing`):
+   a) **Dual Recall + Precision Constraint Register Audit:** Run `audit_register` on any `constraint_register` deliverable AND check EVERY file in the Step-0 Project Manifest — did the deliverables capture EVERY governing hard/soft rule from EVERY spec, BOD, memo, drawing note, and vendor sheet (Recall), **AND** is EVERY single register row genuinely grounded in a real corpus citation with exact schema formatting and zero ungrounded padding/boilerplate/duplicates (Precision — remember precision < 0.60 voids the entire register!)? FAIL `overall_pass` if either recall OR precision is defective!
    b) **Package-Level / Global Constraints & Exact Schema Keys:** Explicitly verify every cross-item/system-wide rule (standardization limits, distinct-size caps, shared duct-bank/tray/manifold limits, total equipment/port coverage) AND verify every required JSON key, CSV column name, and file path specified in the prompt!
    c) **Zero-Tolerance Cross-File Reconciliation (ANTI-RUBBER-STAMP RULE):** NEVER copy `objective_cost`, totals, or compliance claims from the Executor's workbook/report. ALWAYS recompute costs, loads, capacities, margins, and row-by-row matches directly from the raw deliverable schedule + raw project price-book/spec tables inside `verify_python` (cross-checking SI & Imperial units). FAIL `overall_pass` if ANY recomputed total disagrees by >0.5% or ANY row/constraint fails!
    d) **Narrative / Design-Basis Completeness:** Verify that every governing code, precedence rule, boundary condition, assumption, exception, and basis value required by the brief is explicitly stated and cited in the narrative deliverable(s).
@@ -1163,6 +1163,7 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
   max_subtask_turns = _env_int("MAX_SUBTASK_TURNS", 75)
   max_audit_turns = _env_int("MAX_AUDIT_TURNS", 24)
   max_opt_candidates = _env_int("MAX_OPTIMIZE_CANDIDATES", 2)
+  consensus_branches = max(1, _env_int("CONSENSUS_BRANCHES", 1))
   max_task_usd = _env_float("MAX_TASK_USD", 12.0)
 
   session_id = str(session.task.get("session") or "sess")
@@ -1209,6 +1210,7 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
     )
 
     opt_attempts = 0
+    consensus_attempts = 0
     exec_messages: list[dict[str, Any]] | None = None
     for round_num in range(1, max_mea_rounds + 1):
       left = session.time_left()
@@ -1462,6 +1464,42 @@ async def run_mea_harness(session: taskbridge.Session) -> str:
             mode="cost_optimization",
             reserve_sec=finalize_sec,
         )
+        continue
+
+      # Optional K>=2 Independent Consensus / Constraint-Union Verification Branch
+      can_consensus = (
+          not trivial
+          and consensus_branches >= 2
+          and consensus_attempts < (consensus_branches - 1)
+          and state.regime in ("programmatic-optimization", "hybrid")
+          and round_num < max_mea_rounds
+          and elapsed_min < 120.0
+          and (left is None or left > soft_stop_sec + 900)
+          and llm.usage.estimated_usd < max_task_usd
+      )
+      if can_consensus:
+        consensus_attempts += 1
+        exec_messages = None  # strictly fresh independent branch
+        await session.log(
+            f"mea: launching independent Consensus/Constraint-Union branch "
+            f"{consensus_attempts + 1}/{consensus_branches} (incumbent_cost={state.best_objective_cost})"
+        )
+        subtask = {
+            "goal": (
+                "INDEPENDENT SECOND-OPINION CONSENSUS & CONSTRAINT-UNION CHECK: "
+                "Re-verify every project file from scratch for any overlooked hard constraint, "
+                "addendum, unit conversion, or register citation; cross-check using `audit_register` "
+                "and `solve_discrete_opt` / `audit_ifc` / `audit_dxf`. Only overwrite deliverables "
+                "if you resolve a newly discovered constraint gap or achieve a strictly better verified design."
+            ),
+            "subtask_type": "cost_optimization",
+            "target_deliverables": list(state.artifacts.keys()),
+            "acceptance_criteria": [
+                "Zero missed hard constraints across the entire project corpus (constraint union).",
+                "Verified register precision >= 0.90 (audit_register clean) and 100% schema compliance.",
+                f"Maintain or improve verified objective cost (incumbent={state.best_objective_cost}).",
+            ],
+        }
         continue
 
       # Done cleanly with all hard gates verified!

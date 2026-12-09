@@ -412,6 +412,180 @@ def _pipe_hydraulics(params: dict[str, Any]) -> dict[str, Any]:
   }
 
 
+def _frame_fea(params: dict[str, Any]) -> dict[str, Any]:
+  """2D Structural frame/truss/continuous-beam finite-element analysis via anastruct."""
+  import gc
+  from anastruct import SystemElements
+
+  ea_def = float(params.get("default_EA_kn") or 1.5e6)
+  ei_def = float(params.get("default_EI_kn_m2") or 5.0e4)
+  ss = SystemElements(EA=ea_def, EI=ei_def)
+
+  for el in params.get("elements") or []:
+    p0 = [float(el["start"][0]), float(el["start"][1])]
+    p1 = [float(el["end"][0]), float(el["end"][1])]
+    ea = float(el.get("EA_kn") or ea_def)
+    ei = float(el.get("EI_kn_m2") or ei_def)
+    if el.get("truss", False):
+      ss.add_truss_element(location=[p0, p1], EA=ea)
+    else:
+      ss.add_element(location=[p0, p1], EA=ea, EI=ei)
+
+  for sup in params.get("supports") or []:
+    nid = ss.find_node_id([float(sup["xy"][0]), float(sup["xy"][1])])
+    if nid is None:
+      return {"ok": False, "error": f"Support node not found at {sup['xy']}"}
+    stype = str(sup.get("type") or "hinged").strip().lower()
+    if stype in ("fixed", "clamped"):
+      ss.add_support_fixed(node_id=nid)
+    elif stype in ("roller", "roller_x"):
+      ss.add_support_roll(node_id=nid, direction=2)
+    elif stype == "roller_y":
+      ss.add_support_roll(node_id=nid, direction=1)
+    else:
+      ss.add_support_hinged(node_id=nid)
+
+  for pl in params.get("point_loads") or []:
+    nid = ss.find_node_id([float(pl["xy"][0]), float(pl["xy"][1])])
+    if nid is None:
+      return {"ok": False, "error": f"Point load node not found at {pl['xy']}"}
+    ss.point_load(node_id=nid, Fx=float(pl.get("Fx_kn") or 0.0), Fy=float(pl.get("Fy_kn") or 0.0))
+
+  for ql in params.get("q_loads") or []:
+    ss.q_load(
+        q=float(ql["q_kn_per_m"]),
+        element_id=int(ql["element_id"]),
+        direction=str(ql.get("direction") or "element"),
+    )
+
+  ss.solve()
+  elem_res = []
+  max_M = 0.0
+  max_V = 0.0
+  max_N = 0.0
+  max_defl_mm = 0.0
+  for eid, el_obj in ss.element_map.items():
+    er = ss.get_element_results(element_id=int(eid))
+    em = max(abs(float(er.get("Mmin") or 0.0)), abs(float(er.get("Mmax") or 0.0)))
+    ev = max(abs(float(er.get("Qmin") or 0.0)), abs(float(er.get("Qmax") or 0.0)))
+    en = max(abs(float(er.get("Nmin") or 0.0)), abs(float(er.get("Nmax") or 0.0)))
+    ed = max(abs(float(er.get("wmin") or 0.0)), abs(float(er.get("wmax") or 0.0))) * 1000.0
+    max_M, max_V, max_N = max(max_M, em), max(max_V, ev), max(max_N, en)
+    max_defl_mm = max(max_defl_mm, ed)
+    elem_res.append({
+        "element_id": int(eid),
+        "length_m": round(float(er.get("length") or el_obj.l), 4),
+        "max_abs_M_kn_m": round(em, 4),
+        "max_abs_V_kn": round(ev, 4),
+        "max_abs_N_kn": round(en, 4),
+        "max_deflection_mm": round(ed, 4),
+    })
+
+  node_res = []
+  max_disp_mm = 0.0
+  for nid, node in ss.node_map.items():
+    nr = ss.get_node_results_system(node_id=int(nid))
+    ux = float(nr.get("ux") or 0.0)
+    uy = float(nr.get("uy") or 0.0)
+    disp_mm = math.hypot(ux, uy) * 1000.0
+    max_disp_mm = max(max_disp_mm, disp_mm)
+    node_res.append({
+        "node_id": int(nid),
+        "xy": [round(float(node.vertex.x), 4), round(float(node.vertex.y), 4)],
+        "ux_mm": round(ux * 1000.0, 4),
+        "uy_mm": round(uy * 1000.0, 4),
+        "Fx_react_kn": round(float(nr.get("Fx") or 0.0), 4),
+        "Fy_react_kn": round(float(nr.get("Fy") or 0.0), 4),
+        "Tz_react_kn_m": round(float(nr.get("Tz") or 0.0), 4),
+    })
+
+  del ss
+  gc.collect()
+  return {
+      "ok": True,
+      "action": "frame_fea",
+      "max_abs_M_kn_m": round(max_M, 4),
+      "max_abs_V_kn": round(max_V, 4),
+      "max_abs_N_kn": round(max_N, 4),
+      "max_element_deflection_mm": round(max_defl_mm, 4),
+      "max_nodal_displacement_mm": round(max_disp_mm, 4),
+      "elements": elem_res,
+      "nodes": node_res,
+  }
+
+
+def _pipe_network(params: dict[str, Any]) -> dict[str, Any]:
+  """Pressurized multi-node pipe network hydraulic solver via WNTR (EPANET)."""
+  import gc
+  import wntr
+
+  wn = wntr.network.WaterNetworkModel()
+  wn.options.hydraulic.headloss = str(params.get("headloss") or "H-W")  # H-W or D-W
+  wn.options.time.duration = 0
+
+  for res in params.get("reservoirs") or []:
+    wn.add_reservoir(str(res["name"]), base_head=float(res["head_m"]))
+
+  for j in params.get("junctions") or []:
+    dem = float(j.get("demand_m3_s") if j.get("demand_m3_s") is not None else float(j.get("demand_lps") or 0.0) * 1e-3)
+    wn.add_junction(str(j["name"]), base_demand=dem, elevation=float(j.get("elevation_m") or 0.0))
+
+  for p in params.get("pipes") or []:
+    wn.add_pipe(
+        str(p["name"]),
+        str(p["start_node"]),
+        str(p["end_node"]),
+        length=float(p["length_m"]),
+        diameter=float(p["diameter_m"]),
+        roughness=float(p.get("roughness") or 130.0),
+        minor_loss=float(p.get("minor_loss_K") or 0.0),
+    )
+
+  for pm in params.get("pumps") or []:
+    if pm.get("power_kw") is not None:
+      wn.add_pump(
+          str(pm["name"]),
+          str(pm["start_node"]),
+          str(pm["end_node"]),
+          pump_type="POWER",
+          pump_parameter=float(pm["power_kw"]) * 1000.0,
+      )
+    elif pm.get("curve_points"):
+      cname = f"C_{pm['name']}"
+      wn.add_curve(cname, "HEAD", [(float(q), float(h)) for q, h in pm["curve_points"]])
+      wn.add_pump(str(pm["name"]), str(pm["start_node"]), str(pm["end_node"]), pump_type="HEAD", pump_parameter=cname)
+
+  sim = wntr.sim.WNTRSimulator(wn)
+  results = sim.run_sim()
+  press = results.node["pressure"].iloc[0]
+  head = results.node["head"].iloc[0]
+  flow = results.link["flowrate"].iloc[0]
+  vel = results.link["velocity"].iloc[0]
+
+  nodes_out = {
+      str(n): {"head_m": round(float(head[n]), 4), "pressure_m": round(float(press[n]), 4)}
+      for n in press.index
+  }
+  links_out = {
+      str(l): {"flow_lps": round(float(flow[l]) * 1000.0, 4), "velocity_m_s": round(float(vel[l]), 4)}
+      for l in flow.index
+  }
+  min_p = min(float(press[n]) for n in wn.junction_name_list) if wn.junction_name_list else 0.0
+  max_v = max(abs(float(vel[l])) for l in wn.pipe_name_list) if wn.pipe_name_list else 0.0
+
+  del wn, results
+  gc.collect()
+  return {
+      "ok": True,
+      "action": "pipe_network",
+      "headloss_formula": str(params.get("headloss") or "H-W"),
+      "min_junction_pressure_m": round(min_p, 4),
+      "max_pipe_velocity_m_s": round(max_v, 4),
+      "nodes": nodes_out,
+      "links": links_out,
+  }
+
+
 def run_structural_action(action: str, params: dict[str, Any]) -> dict[str, Any]:
   """Dispatcher for deterministic structural, geotechnical, and hydraulic calculations."""
   act = action.strip().lower()
@@ -426,11 +600,16 @@ def run_structural_action(action: str, params: dict[str, Any]) -> dict[str, Any]
       return _open_channel_flow(params)
     if act == "pipe_hydraulics":
       return _pipe_hydraulics(params)
+    if act == "frame_fea":
+      return _frame_fea(params)
+    if act == "pipe_network":
+      return _pipe_network(params)
     return {
         "ok": False,
         "error": (
             f"Unknown structural/civil action '{action}'. "
-            "Valid: beam_check, diaphragm_shear, footing_settlement, open_channel_flow, pipe_hydraulics."
+            "Valid: beam_check, diaphragm_shear, footing_settlement, open_channel_flow, "
+            "pipe_hydraulics, frame_fea, pipe_network."
         ),
     }
   except Exception as exc:

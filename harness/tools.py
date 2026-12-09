@@ -197,20 +197,41 @@ TOOL_CALC_STRUCTURAL = make_tool(
             "footing_settlement",
             "open_channel_flow",
             "pipe_hydraulics",
+            "frame_fea",
+            "pipe_network",
         ],
     },
     params={"type": "object", "description": "Parameters for the selected action."},
 )
+TOOL_SOLVE_MILP = make_tool(
+    "solve_discrete_opt",
+    "Solve exact globally optimal discrete engineering selection / MILP problems "
+    "(cable/equipment sizing with distinct-size cardinality caps `max_distinct_tags`, "
+    "linear duct-bank/capacity constraints, or general MILP) via OR-Tools in `/opt/harness`.",
+    ["action", "params"],
+    action={"type": "string", "enum": ["discrete_assignment", "milp"]},
+    params={"type": "object", "description": "Optimization model specification."},
+)
+TOOL_AUDIT_REGISTER = make_tool(
+    "audit_register",
+    "Run deterministic verbatim-citation & precision QA on a constraint register "
+    "(.csv, .xlsx, .json, or .zip::member) against the project workspace corpus: "
+    "detects duplicate IDs/rows, generic boilerplate, missing source files, and "
+    "ungrounded rows before precision < 0.60 voids the register.",
+    ["path"],
+    path={"type": "string", "description": "Container path to constraint register (.csv, .xlsx, .json, or .zip::member)."},
+    workspace_root={"type": "string", "description": "Workspace root directory to verify citations against (default '.')."},
+)
 TOOL_INSPECT_DRAWING = make_tool(
     "inspect_drawing",
     "Inspect engineering drawings (PDF, DXF, PNG, JPG, TIF) via coordinate-primed "
-    "coarse-to-fine cropping and offline OCR in `/opt/harness`. Modes: 'index' "
-    "(extract text + normalized [x0,y0,x1,y1] coordinates across full sheet), "
-    "'zones' (auto-extract title block/notes/revision zones), 'crop' (render "
-    "high-res crop with alphanumeric grid + detailed OCR inside bbox_norm).",
+    "coarse-to-fine cropping, high-fidelity CAD rendering, and offline OCR in `/opt/harness`. "
+    "Modes: 'index' (full-sheet text + normalized [x0,y0,x1,y1]), 'zones' (title block/notes/revisions), "
+    "'auto_tiles' (overlapping 2x2..4x4 OCR/text tiles with exact bbox_norm for dense sheets), "
+    "'crop' (high-res crop with alphanumeric grid + detailed OCR inside bbox_norm).",
     ["path", "mode"],
     path={"type": "string", "description": "Container path to PDF, DXF, or raster PNG/JPG drawing."},
-    mode={"type": "string", "enum": ["index", "zones", "crop"]},
+    mode={"type": "string", "enum": ["index", "zones", "auto_tiles", "crop"]},
     page={"type": "integer", "description": "1-based PDF page number (default 1)."},
     bbox_norm={
         "type": "array",
@@ -218,7 +239,9 @@ TOOL_INSPECT_DRAWING = make_tool(
         "description": "Normalized [x0, y0, x1, y1] in [0, 1] for mode='crop'.",
     },
     dpi={"type": "integer", "description": "Render DPI for mode='crop' (default 250, max 300)."},
-    query={"type": "string", "description": "Optional text filter for mode='index'."},
+    cols={"type": "integer", "description": "Tile grid columns (1-4) for mode='auto_tiles' (default 2)."},
+    rows={"type": "integer", "description": "Tile grid rows (1-4) for mode='auto_tiles' (default 2)."},
+    query={"type": "string", "description": "Optional text filter for mode='index'/'auto_tiles'."},
 )
 TOOL_CALC_THERMAL = make_tool(
     "calc_thermal",
@@ -233,12 +256,13 @@ TOOL_CALC_THERMAL = make_tool(
 )
 TOOL_CALC_ELECTRICAL = make_tool(
     "calc_electrical",
-    "Run deterministic NEC/IEC electrical checks: voltage drop, ampacity "
-    "derating (duct-bank/ambient/conduit fill), and discrete minimum-cost cable sizing.",
+    "Run deterministic NEC/IEC electrical checks (SI & Imperial): voltage drop, "
+    "ampacity derating, discrete minimum-cost cable sizing, plus industrial "
+    "pandapower AC load flow (`power_flow`) and IEC 60909 3-phase short-circuit (`short_circuit`).",
     ["action", "params"],
     action={
         "type": "string",
-        "enum": ["voltage_drop", "ampacity_derate", "optimize_cable_size"],
+        "enum": ["voltage_drop", "ampacity_derate", "optimize_cable_size", "power_flow", "short_circuit"],
     },
     params={"type": "object"},
 )
@@ -382,6 +406,8 @@ class ToolRouter:
           TOOL_AUDIT_IFC,
           TOOL_ROUTE_AND_BUILD_IFC,
           TOOL_AUDIT_DXF,
+          TOOL_AUDIT_REGISTER,
+          TOOL_SOLVE_MILP,
           TOOL_CALC_THERMAL,
           TOOL_CALC_ELECTRICAL,
           TOOL_CALC_STRUCTURAL,
@@ -409,6 +435,8 @@ class ToolRouter:
       tools.extend([
           TOOL_AUDIT_IFC,
           TOOL_AUDIT_DXF,
+          TOOL_AUDIT_REGISTER,
+          TOOL_SOLVE_MILP,
           TOOL_CALC_THERMAL,
           TOOL_CALC_ELECTRICAL,
           TOOL_CALC_STRUCTURAL,
@@ -555,6 +583,12 @@ class ToolRouter:
       if name == "audit_dxf":
         return await self._run_audit_dxf(args), None
 
+      if name == "audit_register":
+        return await self._run_audit_register(args), None
+
+      if name == "solve_discrete_opt":
+        return self._run_solve_milp(args), None
+
       if name == "inspect_drawing":
         return await self._run_inspect_drawing(args)
 
@@ -699,6 +733,15 @@ class ToolRouter:
       if mode == "zones":
         res = mod.extract_layout_zones(str(local_path), page=page)
         return clip(json.dumps(res, indent=2, ensure_ascii=False), 20_000), None
+      if mode == "auto_tiles":
+        res = mod.extract_auto_tiles(
+            str(local_path),
+            page=page,
+            cols=int(args.get("cols") or 2),
+            rows=int(args.get("rows") or 2),
+            query=str(args.get("query") or ""),
+        )
+        return clip(json.dumps(res, indent=2, ensure_ascii=False), 24_000), None
       if mode == "crop":
         bbox = args.get("bbox_norm") or [0.0, 0.0, 1.0, 1.0]
         dpi = min(300, max(100, int(args.get("dpi") or 250)))
@@ -718,6 +761,27 @@ class ToolRouter:
       if local_path and local_path.exists():
         local_path.unlink(missing_ok=True)
       gc.collect()
+
+  async def _run_audit_register(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import register_audit as mod
+    except ImportError as exc:
+      return f"error: register_audit unavailable ({exc})"
+    script = mod.build_container_audit_script(
+        str(args["path"]),
+        str(args.get("workspace_root") or self.session.workdir or "."),
+    )
+    cmd = f"python3 - <<'PLE_REGAUDIT_EOF'\n{script}\nPLE_REGAUDIT_EOF"
+    res = await self.session.exec(cmd, timeout_sec=60)
+    return clip(str(res.get("output") or ""), 20_000)
+
+  def _run_solve_milp(self, args: dict[str, Any]) -> str:
+    try:
+      from harness.engineering import optimize_milp as mod
+    except ImportError as exc:
+      return f"error: optimize_milp unavailable ({exc})"
+    res = mod.run_opt_action(str(args["action"]), args.get("params") or {})
+    return clip(json.dumps(res, indent=2, ensure_ascii=False), 20_000)
 
   def _run_calc_thermal(self, args: dict[str, Any]) -> str:
     try:

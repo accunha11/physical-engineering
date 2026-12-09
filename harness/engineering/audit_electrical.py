@@ -229,6 +229,124 @@ def _optimize_cable_size(params: dict[str, Any]) -> dict[str, Any]:
   }
 
 
+def _power_flow(params: dict[str, Any]) -> dict[str, Any]:
+  """Industrial AC power flow & optional IEC 60909 short-circuit study via pandapower."""
+  import gc
+  import pandapower as pp
+  import pandapower.shortcircuit as sc
+
+  net = pp.create_empty_network(f_hz=float(params.get("freq_hz") or 60.0), sn_mva=float(params.get("sn_mva") or 100.0))
+  bus_map: dict[str, int] = {}
+  for b in params.get("buses") or []:
+    bname = str(b["name"])
+    bid = pp.create_bus(net, vn_kv=float(b["vn_kv"]), name=bname)
+    bus_map[bname] = int(bid)
+
+  slack = params.get("ext_grid") or {}
+  slack_bus = str(slack.get("bus") or next(iter(bus_map)))
+  pp.create_ext_grid(
+      net,
+      bus=bus_map[slack_bus],
+      vm_pu=float(slack.get("vm_pu") or 1.0),
+      s_sc_max_mva=float(slack.get("s_sc_max_mva") or 1000.0),
+      rx_max=float(slack.get("rx_max") or 0.1),
+  )
+
+  for tr in params.get("transformers") or []:
+    pp.create_transformer_from_parameters(
+        net,
+        hv_bus=bus_map[str(tr["hv_bus"])],
+        lv_bus=bus_map[str(tr["lv_bus"])],
+        sn_mva=float(tr["sn_mva"]),
+        vn_hv_kv=float(tr["vn_hv_kv"]),
+        vn_lv_kv=float(tr["vn_lv_kv"]),
+        vkr_percent=float(tr.get("vkr_percent") or 1.0),
+        vk_percent=float(tr.get("vk_percent") or 5.75),
+        pfe_kw=float(tr.get("pfe_kw") or 0.0),
+        i0_percent=float(tr.get("i0_percent") or 0.0),
+        name=str(tr.get("name") or "XFMR"),
+    )
+
+  for ln in params.get("lines") or []:
+    pp.create_line_from_parameters(
+        net,
+        from_bus=bus_map[str(ln["from_bus"])],
+        to_bus=bus_map[str(ln["to_bus"])],
+        length_km=float(ln["length_km"]),
+        r_ohm_per_km=float(ln["r_ohm_per_km"]),
+        x_ohm_per_km=float(ln.get("x_ohm_per_km") or 0.08),
+        c_nf_per_km=float(ln.get("c_nf_per_km") or 0.0),
+        max_i_ka=float(ln.get("max_i_ka") or 1.0),
+        parallel=int(ln.get("parallel") or 1),
+        name=str(ln.get("name") or "Line"),
+    )
+
+  for ld in params.get("loads") or []:
+    pp.create_load(
+        net,
+        bus=bus_map[str(ld["bus"])],
+        p_mw=float(ld.get("p_mw") if ld.get("p_mw") is not None else float(ld.get("p_kw") or 0.0) / 1000.0),
+        q_mvar=float(ld.get("q_mvar") if ld.get("q_mvar") is not None else float(ld.get("q_kvar") or 0.0) / 1000.0),
+        name=str(ld.get("name") or "Load"),
+    )
+
+  pp.runpp(net, numba=False)
+  bus_res = []
+  inv_bus = {v: k for k, v in bus_map.items()}
+  for idx, row in net.res_bus.iterrows():
+    vm = float(row["vm_pu"])
+    bus_res.append({
+        "bus": inv_bus.get(int(idx), str(idx)),
+        "vm_pu": round(vm, 5),
+        "va_degree": round(float(row["va_degree"]), 3),
+        "vd_from_1pu_pct": round((1.0 - vm) * 100.0, 4),
+    })
+
+  line_res = []
+  for idx, row in net.res_line.iterrows():
+    line_res.append({
+        "name": str(net.line.at[idx, "name"]),
+        "i_ka": round(float(row["i_ka"]), 5),
+        "loading_percent": round(float(row["loading_percent"]), 3),
+        "pl_kw": round(float(row["pl_mw"]) * 1000.0, 4),
+    })
+
+  trafo_res = []
+  if len(net.res_trafo) > 0:
+    for idx, row in net.res_trafo.iterrows():
+      trafo_res.append({
+          "name": str(net.trafo.at[idx, "name"]),
+          "loading_percent": round(float(row["loading_percent"]), 3),
+          "pl_kw": round(float(row["pl_mw"]) * 1000.0, 4),
+      })
+
+  out: dict[str, Any] = {
+      "ok": True,
+      "action": "power_flow",
+      "converged": bool(net.converged),
+      "min_vm_pu": round(float(net.res_bus["vm_pu"].min()), 5),
+      "max_line_loading_pct": round(float(net.res_line["loading_percent"].max()), 3) if len(net.res_line) else 0.0,
+      "buses": bus_res,
+      "lines": line_res,
+      "transformers": trafo_res,
+  }
+
+  if params.get("run_short_circuit", False):
+    sc.calc_sc(net, fault="3ph", case=str(params.get("sc_case") or "max"))
+    out["short_circuit_3ph"] = [
+        {
+            "bus": inv_bus.get(int(idx), str(idx)),
+            "ikss_ka": round(float(row["ikss_ka"]), 4),
+            "ip_ka": round(float(row["ip_ka"]), 4) if "ip_ka" in row else None,
+        }
+        for idx, row in net.res_bus_sc.iterrows()
+    ]
+
+  del net
+  gc.collect()
+  return out
+
+
 def run_electrical_action(action: str, params: dict[str, Any]) -> dict[str, Any]:
   try:
     if action == "voltage_drop":
@@ -237,6 +355,10 @@ def run_electrical_action(action: str, params: dict[str, Any]) -> dict[str, Any]
       return _ampacity_derate(params)
     if action == "optimize_cable_size":
       return _optimize_cable_size(params)
+    if action in ("power_flow", "short_circuit"):
+      if action == "short_circuit":
+        params = {**params, "run_short_circuit": True}
+      return _power_flow(params)
     return {"ok": False, "error": f"Unknown electrical action: {action}"}
   except Exception as exc:
     return {"ok": False, "action": action, "error": f"{type(exc).__name__}: {exc}"}

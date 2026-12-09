@@ -2,16 +2,21 @@
 openai==3.26.1
 websockets==15.0.1
 
-# Pillar 2: Pre-bundled deterministic engineering verification & optimization
+# Pillar 2: Pre-bundled deterministic engineering verification & industrial solvers
 ifcopenshell==0.9.0.post1
 CoolProp==8.1.0
 tespy==0.12.2
 pint==0.26.2
 scipy==1.18.1
+ortools==9.15.6755
+pandapower==3.5.6
+wntr==1.5.0
+anastruct==1.7.1
 
-# Pillar 3 & Document Parsing: Blueprint retrieval + offline OCR + Office/PDF/CAD parsing
+# Pillar 3 & Document Parsing: Blueprint retrieval + high-fidelity CAD draw + offline OCR
 pymupdf==2.2
 ezdxf==1.4.5
+matplotlib==3.11.2
 Pillow==13.0.0
 openpyxl==3.1.5
 python-docx==1.2.0
