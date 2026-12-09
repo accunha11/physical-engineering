@@ -665,6 +665,20 @@ def _append_user(messages: list[dict[str, Any]], text: str) -> None:
     messages.append({"role": "user", "content": clean})
 
 
+def _append_user_blocks(messages: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> None:
+  """Appends multimodal blocks safely, merging into any trailing `role=user` turn."""
+  if not blocks:
+    return
+  if messages and messages[-1].get("role") == "user":
+    prev = messages[-1].get("content")
+    if isinstance(prev, list):
+      prev.extend(blocks)
+    else:
+      messages[-1]["content"] = [{"type": "text", "text": str(prev or "")}, *blocks]
+  else:
+    messages.append({"role": "user", "content": list(blocks)})
+
+
 async def _run_executor(
     session: taskbridge.Session,
     llm: LLMClient,
@@ -746,8 +760,7 @@ async def _run_executor(
                 mcp_note=router.mcp_prompt_note(),
             ),
         },
-        {"role": "user", "content": prefix_user},
-        {"role": "user", "content": "\n".join(contract_lines)},
+        {"role": "user", "content": prefix_user + "\n\n" + "\n".join(contract_lines)},
     ]
   else:
     messages = exec_messages
@@ -786,30 +799,26 @@ async def _run_executor(
         wrote_deliverable = True
         build_lock_active = False
       elif turn == mid_turn:
-        messages.append({
-            "role": "user",
-            "content": (
-                f"MID-SUBTASK BUILD CHECKPOINT (turn {turn}/{max_turns}): ZERO real deliverables "
-                "exist on disk yet!\n"
-                f"{live_probe}\n\n"
-                "Save your verified facts to `/tmp/ple_work_notes.md`, then write and run your "
-                "modular Python builder script NOW to create EVERY required deliverable on disk."
-            ),
-        })
+        _append_user(
+            messages,
+            f"MID-SUBTASK BUILD CHECKPOINT (turn {turn}/{max_turns}): ZERO real deliverables "
+            "exist on disk yet!\n"
+            f"{live_probe}\n\n"
+            "Save your verified facts to `/tmp/ple_work_notes.md`, then write and run your "
+            "modular Python builder script NOW to create EVERY required deliverable on disk.",
+        )
       else:
         build_lock_active = True
         await session.log(f"exec r{round_num} t{turn+1}: HARD BUILD LOCK engaged (0 deliverables on disk)")
-        messages.append({
-            "role": "user",
-            "content": (
-                f"HARD BUILD LOCK ACTIVE (turn {turn}/{max_turns}, ZERO real deliverables on disk): "
-                "`read_document` and `inspect_drawing` are DISABLED until you build the required deliverables!\n"
-                f"{live_probe}\n\n"
-                "STOP reading reference files and STOP exploratory `/tmp/` scripts IMMEDIATELY. "
-                "Write `/tmp/ple_work_notes.md` and write + run your Python builder script RIGHT NOW "
-                "to create EVERY required output file (and any `.zip` archive) on disk!"
-            ),
-        })
+        _append_user(
+            messages,
+            f"HARD BUILD LOCK ACTIVE (turn {turn}/{max_turns}, ZERO real deliverables on disk): "
+            "`read_document` and `inspect_drawing` are DISABLED until you build the required deliverables!\n"
+            f"{live_probe}\n\n"
+            "STOP reading reference files and STOP exploratory `/tmp/` scripts IMMEDIATELY. "
+            "Write `/tmp/ple_work_notes.md` and write + run your Python builder script RIGHT NOW "
+            "to create EVERY required output file (and any `.zip` archive) on disk!",
+        )
 
     if build_lock_active and not wrote_deliverable and turn > lock_turn and turn % 4 == 0:
       _, _, has_real = await _probe_deliverables_on_disk(session, state)
@@ -833,15 +842,20 @@ async def _run_executor(
       bad_trunc = any(isinstance(parse_arguments(dict(c)), str) for c in reply.calls.values())
       if bad_trunc:
         await session.log(f"exec r{round_num} t{turn+1}: discarded truncated tool call (finish=length); nudging modular write")
-        messages.append({
-            "role": "user",
-            "content": (
-                "Your previous tool call was cut off at the output token limit. "
-                "Write smaller modular scripts (or use `write_file` with `append=true` in <=200-line chunks) and continue."
-            ),
-        })
+        _append_user(
+            messages,
+            "Your previous tool call was cut off at the output token limit. "
+            "Write smaller modular scripts (or use `write_file` with `append=true` in <=200-line chunks) and continue.",
+        )
         continue
 
+    # Parse & normalize tool arguments BEFORE saving reply.to_message() into history so
+    # malformed JSON strings are NEVER re-sent to strict Gemini/Claude gateways on the next turn!
+    call_plan, _ = (
+        _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
+        if reply.calls
+        else ([], 0)
+    )
     if reply.text or reply.calls:
       messages.append(reply.to_message())
     text = visible(reply.text)
@@ -875,7 +889,6 @@ async def _run_executor(
       break
 
     nudges = 0
-    call_plan, _ = _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
     pending_img_blocks: list[dict[str, Any]] = []
     for call, args, skip_reason in call_plan:
       if skip_reason:
@@ -919,14 +932,7 @@ async def _run_executor(
       messages[-1]["content"] += f"\n[round {round_num} | turn {turn+1}/{max_turns} | {int(left // 60)}m left]"
 
     if pending_img_blocks:
-      if messages and messages[-1].get("role") == "user":
-        prev = messages[-1].get("content")
-        if isinstance(prev, list):
-          prev.extend(pending_img_blocks)
-        else:
-          messages[-1]["content"] = [{"type": "text", "text": str(prev or "")}, *pending_img_blocks]
-      else:
-        messages.append({"role": "user", "content": pending_img_blocks})
+      _append_user_blocks(messages, pending_img_blocks)
 
   return last_summary, messages
 
@@ -963,7 +969,8 @@ async def _run_blind_auditor(
       "Inspect ONLY the actual deliverables on disk (and read-only MCP state). "
       "Use `read_document` (NOT raw `read_file`) on PDF/DOCX/XLSX/DXF/ZIP files. "
       "Run independent verification scripts (`verify_python`) and deterministic tools "
-      "(`audit_ifc`, `calc_thermal`, `calc_electrical`, `unit_check`, `inspect_drawing`) "
+      "(`audit_ifc`, `audit_dxf`, `audit_register`, `solve_discrete_opt`, `calc_thermal`, "
+      "`calc_electrical`, `calc_structural`, `unit_check`, `inspect_drawing`) "
       "as applicable. Then call `submit_audit_report`."
   )
 
@@ -981,23 +988,19 @@ async def _run_blind_auditor(
     turns_left = max_turns - turn
     force_submit = turns_left <= 2
     if turns_left == 4 and max_turns >= 8:
-      messages.append({
-          "role": "user",
-          "content": (
-              "AUDIT DEADLINE WARNING (4 turns left): Consolidate any remaining "
-              "recomputation/reconciliation checks into ONE `verify_python` call now, "
-              "then call `submit_audit_report` with every verified defect and exact failure coordinates."
-          ),
-      })
+      _append_user(
+          messages,
+          "AUDIT DEADLINE WARNING (4 turns left): Consolidate any remaining "
+          "recomputation/reconciliation checks into ONE `verify_python` call now, "
+          "then call `submit_audit_report` with every verified defect and exact failure coordinates.",
+      )
     elif force_submit:
-      messages.append({
-          "role": "user",
-          "content": (
-              f"AUDIT FINAL CALL ({turns_left} turn(s) left): STOP running reads/scripts. "
-              "Call `submit_audit_report` RIGHT NOW with your structured verdict, objective_cost, "
-              "constraint_verdicts, artifact_checks, and critical_gaps."
-          ),
-      })
+      _append_user(
+          messages,
+          f"AUDIT FINAL CALL ({turns_left} turn(s) left): STOP running reads/scripts. "
+          "Call `submit_audit_report` RIGHT NOW with your structured verdict, objective_cost, "
+          "constraint_verdicts, artifact_checks, and critical_gaps.",
+      )
     active_tools = [TOOL_SUBMIT_AUDIT] if force_submit else tools
     try:
       reply = await llm.complete(
@@ -1016,15 +1019,19 @@ async def _run_blind_auditor(
       bad_trunc = any(isinstance(parse_arguments(dict(c)), str) for c in reply.calls.values())
       if bad_trunc:
         await session.log(f"audit r{round_num} t{turn+1}: discarded truncated tool call (finish=length); nudging concise audit call")
-        messages.append({
-            "role": "user",
-            "content": (
-                "Your previous tool call was cut off at the output token limit. "
-                "Keep your `verify_python` script or `submit_audit_report` evidence strings concise (<=200 chars per constraint) and retry."
-            ),
-        })
+        _append_user(
+            messages,
+            "Your previous tool call was cut off at the output token limit. "
+            "Keep your `verify_python` script or `submit_audit_report` evidence strings concise (<=200 chars per constraint) and retry.",
+        )
         continue
 
+    # Parse & normalize tool arguments BEFORE saving reply.to_message() into history!
+    call_plan, _ = (
+        _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
+        if reply.calls
+        else ([], 0)
+    )
     if reply.text or reply.calls:
       messages.append(reply.to_message())
 
@@ -1034,14 +1041,10 @@ async def _run_blind_auditor(
         submitted_report = parsed
         break
       if turn < max_turns - 1:
-        messages.append({
-            "role": "user",
-            "content": "You must call `submit_audit_report` with your structured verdict.",
-        })
+        _append_user(messages, "You must call `submit_audit_report` with your structured verdict.")
         continue
       break
 
-    call_plan, _ = _dedupe_and_cap_calls(list(reply.calls.values()), max_calls=8)
     pending_img_blocks: list[dict[str, Any]] = []
     for call, args, skip_reason in call_plan:
       if skip_reason:
@@ -1091,7 +1094,7 @@ async def _run_blind_auditor(
         pending_img_blocks.extend(img_blocks)
 
     if pending_img_blocks:
-      messages.append({"role": "user", "content": pending_img_blocks})
+      _append_user_blocks(messages, pending_img_blocks)
 
     if submitted_report is not None:
       break

@@ -404,6 +404,7 @@ class LLMClient:
     )
     self.token_limit_param = "max_completion_tokens"
     self.supports_effort = True
+    self.supports_stream_options = True
     self.use_streaming = os.environ.get("USE_STREAMING", "1").strip().lower() not in ("0", "false", "no")
     try:
       self.hard_max_usd = float(os.environ.get("HARD_MAX_TASK_USD", "0") or "0")
@@ -430,15 +431,33 @@ class LLMClient:
       return level
     return self.default_effort
 
+  @staticmethod
+  def _coalesce_user_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merges any adjacent `role="user"` turns so strict Gemini/Claude gateways never HTTP-400."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+      if out and m.get("role") == "user" and out[-1].get("role") == "user":
+        prev_c = out[-1].get("content")
+        cur_c = m.get("content")
+        if isinstance(prev_c, list) or isinstance(cur_c, list):
+          p_list = list(prev_c) if isinstance(prev_c, list) else ([{"type": "text", "text": str(prev_c)}] if prev_c else [])
+          c_list = list(cur_c) if isinstance(cur_c, list) else ([{"type": "text", "text": str(cur_c)}] if cur_c else [])
+          out[-1] = {**out[-1], "content": p_list + c_list}
+        else:
+          out[-1] = {**out[-1], "content": f"{prev_c or ''}\n\n{cur_c or ''}".strip()}
+      else:
+        out.append(m)
+    return out
+
   def _mark_cache(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Marks system prompt and newest message for Claude prompt caching."""
-    if not self.cache_mark or not messages:
-      return messages
-    out = list(messages)
+    """Coalesces turns and marks breakpoints for Claude prompt caching safely."""
+    out = self._coalesce_user_turns(messages)
+    if not self.cache_mark or not out:
+      return out
     targets = {0, len(out) - 1}
     if len(out) > 2:
-      targets.add(1)  # pin initial task brief + Project Manifest breakpoint too
-    for idx in targets:
+      targets.add(1)
+    for idx in sorted(targets):
       m = out[idx]
       content = m.get("content")
       if isinstance(content, str) and content:
@@ -455,8 +474,9 @@ class LLMClient:
         if isinstance(parts[-1], dict):
           parts[-1]["cache_control"] = {"type": "ephemeral"}
         out[idx] = {**m, "content": parts}
-      else:
-        out[idx] = {**m, "cache_control": {"type": "ephemeral"}}
+      elif m.get("role") == "tool" and not content:
+        # Never put top-level cache_control on content=None assistant tool_call messages (Anthropic 400!)
+        out[idx] = {**m, "content": [{"type": "text", "text": "(empty)", "cache_control": {"type": "ephemeral"}}]}
     return out
 
   async def _nonstream_once(
@@ -518,9 +538,10 @@ class LLMClient:
         "model": self.model,
         "messages": self._mark_cache(messages),
         "stream": True,
-        "stream_options": {"include_usage": True},
         self.token_limit_param: max_output,
     }
+    if self.supports_stream_options:
+      kwargs["stream_options"] = {"include_usage": True}
     if tools:
       kwargs["tools"] = tools
       kwargs["tool_choice"] = tool_choice  # strictly "auto" or "none" (Claude 400 rule)
@@ -640,6 +661,10 @@ class LLMClient:
               out_limit = max(MIN_OUTPUT, out_limit // 2)
               await self.session.log(f"llm: shrinking max_output to {out_limit}")
               continue
+          if "stream_options" in text.lower() and self.supports_stream_options:
+            self.supports_stream_options = False
+            await self.session.log("llm: endpoint rejected stream_options; disabling")
+            continue
           if "reasoning_effort" in text.lower() and UNSUPPORTED.search(text) and self.supports_effort:
             self.supports_effort = False
             await self.session.log("llm: endpoint rejected reasoning_effort; disabling")

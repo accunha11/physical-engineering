@@ -459,6 +459,13 @@ def _crop_dxf_region(
     import matplotlib.pyplot as plt
     from ezdxf.addons.drawing import Frontend, RenderContext
     from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+    from ezdxf.fonts import fonts as ezdxf_fonts
+
+    # Register Matplotlib's bundled DejaVuSans TTF fonts so ezdxf renders crisp CAD TEXT/MTEXT in Debian Bookworm!
+    mpl_ttf_dir = pathlib.Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+    if mpl_ttf_dir.exists() and str(mpl_ttf_dir) not in (ezdxf.options.support_dirs or []):
+      ezdxf.options.support_dirs.append(str(mpl_ttf_dir))
+      ezdxf_fonts.build_system_font_cache()
 
     fig = plt.figure(figsize=(10.0, 7.5), dpi=128)
     ax = fig.add_axes([0.03, 0.04, 0.94, 0.93])

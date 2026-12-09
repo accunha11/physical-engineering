@@ -465,9 +465,42 @@ class ToolRouter:
     ]
     return clip("\n\n".join(out), 18_000)
 
+  async def _read_container_bytes(
+      self, container_path: str, *, max_bytes: int = 45_000_000
+  ) -> bytes:
+    """Reads a container file up to `max_bytes`, streaming >10 MB files in chunks safely."""
+    try:
+      return await self.session.read_file(container_path)
+    except taskbridge.TaskError as exc:
+      if "10 MB" not in str(exc) and "over the" not in str(exc):
+        raise
+    # Chunked base64 stream via session.exec for large (10..45 MB) PDFs/IFCs/DXFs/ZIPs
+    size_res = await self.session.exec(
+        f"python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' {json.dumps(container_path)}",
+        timeout_sec=15,
+    )
+    total_sz = int((size_res.get("output") or "0").strip().splitlines()[-1])
+    if total_sz > max_bytes:
+      raise taskbridge.TaskError(
+          f"{container_path} is {total_sz:,} bytes (exceeds {max_bytes:,}-byte safe mirror cap)"
+      )
+    buf = bytearray()
+    chunk_sz = 2 * 1024 * 1024  # 2 MiB raw -> ~2.7 MiB base64 (well under 16 MiB frame limit)
+    for offset in range(0, total_sz, chunk_sz):
+      cmd = (
+          "python3 -c 'import base64,sys; f=open(sys.argv[1],\"rb\"); "
+          "f.seek(int(sys.argv[2])); sys.stdout.write(base64.b64encode(f.read(int(sys.argv[3]))).decode())' "
+          f"{json.dumps(container_path)} {offset} {chunk_sz}"
+      )
+      res = await self.session.exec(cmd, timeout_sec=30)
+      if res.get("exit_code") != 0:
+        raise taskbridge.TaskError(f"chunk read failed at offset {offset}: {res.get('output', '')[:200]}")
+      buf.extend(base64.b64decode((res.get("output") or "").strip()))
+    return bytes(buf)
+
   async def _mirror_to_scratch(self, container_path: str) -> pathlib.Path:
-    """Streams a container file into serve-container `/tmp` scratch safely."""
-    raw = await self.session.read_file(container_path)
+    """Streams a container file (including >10 MB PDFs/IFCs) into serve-container `/tmp` scratch safely."""
+    raw = await self._read_container_bytes(container_path)
     ext = pathlib.Path(container_path).suffix or ".bin"
     digest = hashlib.sha256(container_path.encode()).hexdigest()[:12]
     local_path = self.state.scratch_dir / f"mirror_{digest}{ext}"
@@ -505,7 +538,7 @@ class ToolRouter:
 
       if name == "read_document":
         path = str(args["path"])
-        raw = await self.session.read_file(path)
+        raw = await self._read_container_bytes(path)
         return self._parse_doc_bytes(
             path,
             raw,
